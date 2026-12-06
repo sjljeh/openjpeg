@@ -160,6 +160,9 @@ void opj_cond_wait(opj_cond_t* cond, opj_mutex_t* mutex)
                              0,    /* initial state = unsignaled */
                              NULL  /* no name */);
         assert(hEvent);
+        if (hEvent == NULL) {
+            return;
+        }
 
         TlsSetValue(TLSKey, hEvent);
     }
@@ -169,6 +172,10 @@ void opj_cond_wait(opj_cond_t* cond, opj_mutex_t* mutex)
 
     item = (opj_cond_waiter_list_t*)opj_malloc(sizeof(opj_cond_waiter_list_t));
     assert(item != NULL);
+    if (item == NULL) {
+        opj_mutex_unlock(cond->internal_mutex);
+        return;
+    }
 
     item->hEvent = hEvent;
     item->next = cond->waiter_list;

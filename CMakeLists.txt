@@ -145,9 +145,17 @@ configure_file(
 # OpenJPEG build configuration options.
 option(BUILD_SHARED_LIBS "Build OpenJPEG shared library and link executables against it." ON)
 option(BUILD_STATIC_LIBS "Build OpenJPEG static library." ON)
-set (EXECUTABLE_OUTPUT_PATH ${OPENJPEG_BINARY_DIR}/bin CACHE PATH "Single output directory for building all executables.")
-set (LIBRARY_OUTPUT_PATH ${OPENJPEG_BINARY_DIR}/bin CACHE PATH "Single output directory for building all libraries.")
-mark_as_advanced(LIBRARY_OUTPUT_PATH EXECUTABLE_OUTPUT_PATH)
+if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+  set(OPENJPEG_IS_TOP_LEVEL ON)
+else()
+  set(OPENJPEG_IS_TOP_LEVEL OFF)
+endif()
+option(OPENJPEG_INSTALL "Generate OpenJPEG install rules." ${OPENJPEG_IS_TOP_LEVEL})
+if(OPENJPEG_IS_TOP_LEVEL)
+  set (EXECUTABLE_OUTPUT_PATH ${OPENJPEG_BINARY_DIR}/bin CACHE PATH "Single output directory for building all executables.")
+  set (LIBRARY_OUTPUT_PATH ${OPENJPEG_BINARY_DIR}/bin CACHE PATH "Single output directory for building all libraries.")
+  mark_as_advanced(LIBRARY_OUTPUT_PATH EXECUTABLE_OUTPUT_PATH)
+endif()
 
 #-----------------------------------------------------------------------------
 # configure name mangling to allow multiple libraries to coexist
@@ -294,25 +302,29 @@ endif()
 
 #-----------------------------------------------------------------------------
 # install all targets referenced as OPENJPEGTargets (relocatable with CMake 3.0+)
-install(EXPORT OpenJPEGTargets DESTINATION ${OPENJPEG_INSTALL_PACKAGE_DIR})
-include(CMakePackageConfigHelpers)
-configure_package_config_file(${CMAKE_CURRENT_LIST_DIR}/cmake/OpenJPEGConfig.cmake.in
-  ${OPENJPEG_BINARY_DIR}/OpenJPEGConfig.cmake
-  INSTALL_DESTINATION ${OPENJPEG_INSTALL_PACKAGE_DIR}
-  PATH_VARS CMAKE_INSTALL_INCLUDEDIR)
-write_basic_package_version_file(
-  ${OPENJPEG_BINARY_DIR}/OpenJPEGConfigVersion.cmake
-  COMPATIBILITY SameMajorVersion
-  VERSION ${OPENJPEG_VERSION})
-install(
-  FILES
+if(OPENJPEG_INSTALL)
+  install(EXPORT OpenJPEGTargets DESTINATION ${OPENJPEG_INSTALL_PACKAGE_DIR})
+  include(CMakePackageConfigHelpers)
+  configure_package_config_file(${CMAKE_CURRENT_LIST_DIR}/cmake/OpenJPEGConfig.cmake.in
     ${OPENJPEG_BINARY_DIR}/OpenJPEGConfig.cmake
+    INSTALL_DESTINATION ${OPENJPEG_INSTALL_PACKAGE_DIR}
+    PATH_VARS CMAKE_INSTALL_INCLUDEDIR)
+  write_basic_package_version_file(
     ${OPENJPEG_BINARY_DIR}/OpenJPEGConfigVersion.cmake
-  DESTINATION ${OPENJPEG_INSTALL_PACKAGE_DIR})
+    COMPATIBILITY SameMajorVersion
+    VERSION ${OPENJPEG_VERSION})
+  install(
+    FILES
+      ${OPENJPEG_BINARY_DIR}/OpenJPEGConfig.cmake
+      ${OPENJPEG_BINARY_DIR}/OpenJPEGConfigVersion.cmake
+    DESTINATION ${OPENJPEG_INSTALL_PACKAGE_DIR})
+endif()
 
 #-----------------------------------------------------------------------------
 
-include (cmake/OpenJPEGCPack.cmake)
+if(OPENJPEG_IS_TOP_LEVEL)
+  include (cmake/OpenJPEGCPack.cmake)
+endif()
 
 #-----------------------------------------------------------------------------
 # pkgconfig support
@@ -349,15 +361,19 @@ get_pkgconfig_deps(${OPENJPEG_LIBRARY_NAME} deps)
 # install in lib and not share (CMAKE_INSTALL_LIBDIR takes care of it for multi-arch)
 configure_file(${CMAKE_CURRENT_SOURCE_DIR}/src/lib/openjp2/libopenjp2.pc.cmake.in
   ${CMAKE_CURRENT_BINARY_DIR}/libopenjp2.pc @ONLY)
-install( FILES  ${CMAKE_CURRENT_BINARY_DIR}/libopenjp2.pc DESTINATION
-  ${CMAKE_INSTALL_LIBDIR}/pkgconfig )
+if(OPENJPEG_INSTALL)
+  install( FILES  ${CMAKE_CURRENT_BINARY_DIR}/libopenjp2.pc DESTINATION
+    ${CMAKE_INSTALL_LIBDIR}/pkgconfig )
+endif()
 #
 if(BUILD_JPIP)
   get_pkgconfig_deps(openjpip deps)
   configure_file(${CMAKE_CURRENT_SOURCE_DIR}/src/lib/openjpip/libopenjpip.pc.cmake.in
     ${CMAKE_CURRENT_BINARY_DIR}/libopenjpip.pc @ONLY)
-  install( FILES  ${CMAKE_CURRENT_BINARY_DIR}/libopenjpip.pc DESTINATION
-    ${CMAKE_INSTALL_LIBDIR}/pkgconfig )
+  if(OPENJPEG_INSTALL)
+    install( FILES  ${CMAKE_CURRENT_BINARY_DIR}/libopenjpip.pc DESTINATION
+      ${CMAKE_INSTALL_LIBDIR}/pkgconfig )
+  endif()
 endif()
 
 #-----------------------------------------------------------------------------

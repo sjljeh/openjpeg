@@ -169,11 +169,19 @@ static void sycc422_to_rgb(opj_image_t *img)
     maxw = (size_t)img->comps[0].w;
     comp12w = (size_t)img->comps[1].w;
     maxh = (size_t)img->comps[0].h;
+    if (maxw == 0 || maxh == 0 || maxw > SIZE_MAX / maxh / sizeof(int) ||
+            img->comps[1].h < img->comps[0].h || img->comps[2].h < img->comps[0].h ||
+            img->comps[2].w < img->comps[1].w) {
+        return;
+    }
     max = maxw * maxh;
 
     y = img->comps[0].data;
     cb = img->comps[1].data;
     cr = img->comps[2].data;
+    if (y == NULL || cb == NULL || cr == NULL) {
+        return;
+    }
 
     d0 = r = (int*)opj_image_data_alloc(sizeof(int) * max);
     d1 = g = (int*)opj_image_data_alloc(sizeof(int) * max);
@@ -264,11 +272,24 @@ static void sycc420_to_rgb(opj_image_t *img)
     maxw = (size_t)img->comps[0].w;
     comp12w = (size_t)img->comps[1].w;
     maxh = (size_t)img->comps[0].h;
+    if (maxw == 0 || maxh == 0 || maxw > SIZE_MAX / maxh / sizeof(int) ||
+            img->comps[2].w < img->comps[1].w) {
+        return;
+    }
+    offy = img->y0 & 1U;
+    loopmaxh = maxh - offy;
+    if ((loopmaxh + 1U) / 2U > (size_t)img->comps[1].h ||
+            (loopmaxh + 1U) / 2U > (size_t)img->comps[2].h) {
+        return;
+    }
     max = maxw * maxh;
 
     y = img->comps[0].data;
     cb = img->comps[1].data;
     cr = img->comps[2].data;
+    if (y == NULL || cb == NULL || cr == NULL) {
+        return;
+    }
 
     d0 = r = (int*)opj_image_data_alloc(sizeof(int) * max);
     d1 = g = (int*)opj_image_data_alloc(sizeof(int) * max);
@@ -567,8 +588,14 @@ void color_apply_icc_profile(opj_image_t *image)
             cmsCloseProfile(in_prof);
             return;
         }
-        in_type = TYPE_YCbCr_16;
-        out_type = TYPE_RGB_16;
+        /* Match RGB branch: gate YCbCr ICC formatters on bit depth (#1650, #1667) */
+        if (prec <= 8) {
+            in_type = TYPE_YCbCr_8;
+            out_type = TYPE_RGB_8;
+        } else {
+            in_type = TYPE_YCbCr_16;
+            out_type = TYPE_RGB_16;
+        }
         out_prof = cmsCreate_sRGBProfile();
         new_space = OPJ_CLRSPC_SRGB;
     } else {

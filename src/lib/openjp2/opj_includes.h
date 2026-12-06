@@ -135,7 +135,7 @@
 
 
 /* MSVC before 2013 and Borland C do not have lrintf */
-#if defined(_MSC_VER)
+#if defined(_MSC_VER) && (_MSC_VER < 1800)
 #include <intrin.h>
 static INLINE long opj_lrintf(float f)
 {
