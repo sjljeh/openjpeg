@@ -1427,8 +1427,12 @@ opj_pi_iterator_t *opj_pi_create_decode(opj_image_t *p_image,
     l_bound = l_tcp->numpocs + 1;
 
     l_data_stride = 4 * OPJ_J2K_MAXRLVLS;
+    if (numcomps == 0 ||
+            (OPJ_SIZE_T)numcomps > SIZE_MAX / l_data_stride / sizeof(OPJ_UINT32)) {
+        return 00;
+    }
     l_tmp_data = (OPJ_UINT32*)opj_malloc(
-                     l_data_stride * numcomps * sizeof(OPJ_UINT32));
+                     (OPJ_SIZE_T)l_data_stride * numcomps * sizeof(OPJ_UINT32));
     if
     (! l_tmp_data) {
         return 00;
@@ -1460,10 +1464,22 @@ opj_pi_iterator_t *opj_pi_create_decode(opj_image_t *p_image,
     opj_get_all_encoding_parameters(p_image, p_cp, p_tile_no, &l_tx0, &l_tx1,
                                     &l_ty0, &l_ty1, &l_dx_min, &l_dy_min, &l_max_prec, &l_max_res, l_tmp_ptr);
 
-    /* step calculations */
+    /* step calculations with integer overflow guards */
     l_step_p = 1;
     l_step_c = l_max_prec * l_step_p;
+    if (l_step_c != 0 && numcomps > UINT_MAX / l_step_c) {
+        opj_free(l_tmp_data);
+        opj_free(l_tmp_ptr);
+        opj_pi_destroy(l_pi, l_bound);
+        return 00;
+    }
     l_step_r = numcomps * l_step_c;
+    if (l_step_r != 0 && l_max_res > UINT_MAX / l_step_r) {
+        opj_free(l_tmp_data);
+        opj_free(l_tmp_ptr);
+        opj_pi_destroy(l_pi, l_bound);
+        return 00;
+    }
     l_step_l = l_max_res * l_step_r;
 
     /* set values for first packet iterator */
@@ -1473,7 +1489,8 @@ opj_pi_iterator_t *opj_pi_create_decode(opj_image_t *p_image,
     /* prevent an integer overflow issue */
     /* 0 < l_tcp->numlayers < 65536 c.f. opj_j2k_read_cod in j2k.c */
     l_current_pi->include = 00;
-    if (l_step_l <= (UINT_MAX / (l_tcp->numlayers + 1U))) {
+    if (l_tcp->numlayers < UINT_MAX &&
+            l_step_l <= (UINT_MAX / (l_tcp->numlayers + 1U))) {
         l_current_pi->include_size = (l_tcp->numlayers + 1U) * l_step_l;
         l_current_pi->include = (OPJ_INT16*) opj_calloc(
                                     l_current_pi->include_size, sizeof(OPJ_INT16));
@@ -1645,8 +1662,12 @@ opj_pi_iterator_t *opj_pi_initialise_encode(const opj_image_t *p_image,
     l_bound = l_tcp->numpocs + 1;
 
     l_data_stride = 4 * OPJ_J2K_MAXRLVLS;
+    if (numcomps == 0 ||
+            (OPJ_SIZE_T)numcomps > SIZE_MAX / l_data_stride / sizeof(OPJ_UINT32)) {
+        return 00;
+    }
     l_tmp_data = (OPJ_UINT32*)opj_malloc(
-                     l_data_stride * numcomps * sizeof(OPJ_UINT32));
+                     (OPJ_SIZE_T)l_data_stride * numcomps * sizeof(OPJ_UINT32));
     if (! l_tmp_data) {
         return 00;
     }
@@ -1677,10 +1698,22 @@ opj_pi_iterator_t *opj_pi_initialise_encode(const opj_image_t *p_image,
     opj_get_all_encoding_parameters(p_image, p_cp, p_tile_no, &l_tx0, &l_tx1,
                                     &l_ty0, &l_ty1, &l_dx_min, &l_dy_min, &l_max_prec, &l_max_res, l_tmp_ptr);
 
-    /* step calculations*/
+    /* step calculations with integer overflow guards (#1585, #1599, #1607) */
     l_step_p = 1;
     l_step_c = l_max_prec * l_step_p;
+    if (l_step_c != 0 && numcomps > UINT_MAX / l_step_c) {
+        opj_free(l_tmp_data);
+        opj_free(l_tmp_ptr);
+        opj_pi_destroy(l_pi, l_bound);
+        return 00;
+    }
     l_step_r = numcomps * l_step_c;
+    if (l_step_r != 0 && l_max_res > UINT_MAX / l_step_r) {
+        opj_free(l_tmp_data);
+        opj_free(l_tmp_ptr);
+        opj_pi_destroy(l_pi, l_bound);
+        return 00;
+    }
     l_step_l = l_max_res * l_step_r;
 
     /* set values for first packet iterator*/
@@ -1689,7 +1722,7 @@ opj_pi_iterator_t *opj_pi_initialise_encode(const opj_image_t *p_image,
 
     /* memory allocation for include*/
     l_current_pi->include = NULL;
-    if (l_step_l <= UINT_MAX / l_tcp->numlayers) {
+    if (l_tcp->numlayers > 0 && l_step_l <= UINT_MAX / l_tcp->numlayers) {
         l_current_pi->include_size = l_tcp->numlayers * l_step_l;
         l_current_pi->include = (OPJ_INT16*) opj_calloc(l_current_pi->include_size,
                                 sizeof(OPJ_INT16));

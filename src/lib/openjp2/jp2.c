@@ -496,7 +496,7 @@ static OPJ_BOOL opj_jp2_read_boxhdr(opj_jp2_box_t *box,
 
     if (box->length == 0) { /* last box */
         const OPJ_OFF_T bleft = opj_stream_get_number_byte_left(cio);
-        if (bleft > (OPJ_OFF_T)(0xFFFFFFFFU - 8U)) {
+        if (bleft < 0 || bleft > (OPJ_OFF_T)(0xFFFFFFFFU - 8U)) {
             opj_event_msg(p_manager, EVT_ERROR,
                           "Cannot handle box sizes higher than 2^32\n");
             return OPJ_FALSE;
@@ -511,11 +511,11 @@ static OPJ_BOOL opj_jp2_read_boxhdr(opj_jp2_box_t *box,
     if (box->length == 1) {
         OPJ_UINT32 l_xl_part_size;
 
-        OPJ_UINT32 l_nb_bytes_read = (OPJ_UINT32)opj_stream_read_data(cio,
+        OPJ_SIZE_T l_nb_bytes_read = opj_stream_read_data(cio,
                                      l_data_header, 8, p_manager);
         if (l_nb_bytes_read != 8) {
-            if (l_nb_bytes_read > 0) {
-                *p_number_bytes_read += l_nb_bytes_read;
+            if (l_nb_bytes_read != (OPJ_SIZE_T) - 1 && l_nb_bytes_read > 0) {
+                *p_number_bytes_read += (OPJ_UINT32)l_nb_bytes_read;
             }
 
             return OPJ_FALSE;
@@ -1042,7 +1042,7 @@ static OPJ_BOOL opj_jp2_apply_pclr(opj_image_t *image,
     OPJ_UINT32 *entries;
     opj_jp2_cmap_comp_t *cmap;
     OPJ_INT32 *src, *dst;
-    OPJ_UINT32 j, max;
+    OPJ_SIZE_T j, max;
     OPJ_UINT16 i, nr_channels, cmp, pcol;
     OPJ_INT32 k, top_k;
 
@@ -1052,19 +1052,32 @@ static OPJ_BOOL opj_jp2_apply_pclr(opj_image_t *image,
     cmap = color->jp2_pclr->cmap;
     nr_channels = color->jp2_pclr->nr_channels;
 
+    if (nr_channels == 0 || color->jp2_pclr->nr_entries == 0 ||
+            !entries || !cmap || !channel_size || !channel_sign) {
+        opj_event_msg(p_manager, EVT_ERROR,
+                      "Invalid palette metadata in opj_jp2_apply_pclr().\n");
+        return OPJ_FALSE;
+    }
+
     for (i = 0; i < nr_channels; ++i) {
         /* Palette mapping: */
         cmp = cmap[i].cmp;
-        if (image->comps[cmp].data == NULL) {
+        pcol = cmap[i].pcol;
+        if (cmp >= image->numcomps || image->comps[cmp].data == NULL) {
             opj_event_msg(p_manager, EVT_ERROR,
-                          "image->comps[%d].data == NULL in opj_jp2_apply_pclr().\n", i);
+                          "Invalid component mapping in opj_jp2_apply_pclr().\n");
+            return OPJ_FALSE;
+        }
+        if (cmap[i].mtyp != 0 && pcol >= nr_channels) {
+            opj_event_msg(p_manager, EVT_ERROR,
+                          "Invalid palette column index in opj_jp2_apply_pclr().\n");
             return OPJ_FALSE;
         }
     }
 
     old_comps = image->comps;
     new_comps = (opj_image_comp_t*)
-                opj_malloc(nr_channels * sizeof(opj_image_comp_t));
+                opj_calloc(nr_channels, sizeof(opj_image_comp_t));
     if (!new_comps) {
         opj_event_msg(p_manager, EVT_ERROR,
                       "Memory allocation failure in opj_jp2_apply_pclr().\n");
@@ -1083,9 +1096,23 @@ static OPJ_BOOL opj_jp2_apply_pclr(opj_image_t *image,
             new_comps[pcol] = old_comps[cmp];
         }
 
+        if (old_comps[cmp].w == 0 || old_comps[cmp].h == 0 ||
+                (OPJ_SIZE_T)old_comps[cmp].w >
+                SIZE_MAX / old_comps[cmp].h / sizeof(OPJ_INT32)) {
+            while (i > 0) {
+                -- i;
+                opj_image_data_free(new_comps[i].data);
+            }
+            opj_free(new_comps);
+            opj_event_msg(p_manager, EVT_ERROR,
+                          "Integer overflow in opj_jp2_apply_pclr().\n");
+            return OPJ_FALSE;
+        }
+
         /* Palette mapping: */
         new_comps[i].data = (OPJ_INT32*)
-                            opj_image_data_alloc(sizeof(OPJ_INT32) * old_comps[cmp].w * old_comps[cmp].h);
+                            opj_image_data_alloc(sizeof(OPJ_INT32) * (OPJ_SIZE_T)old_comps[cmp].w *
+                                    old_comps[cmp].h);
         if (!new_comps[i].data) {
             while (i > 0) {
                 -- i;
@@ -1100,7 +1127,7 @@ static OPJ_BOOL opj_jp2_apply_pclr(opj_image_t *image,
         new_comps[i].sgnd = channel_sign[i];
     }
 
-    top_k = color->jp2_pclr->nr_entries - 1;
+    top_k = (OPJ_INT32)(color->jp2_pclr->nr_entries - 1U);
 
     for (i = 0; i < nr_channels; ++i) {
         /* Palette mapping: */
@@ -1108,7 +1135,7 @@ static OPJ_BOOL opj_jp2_apply_pclr(opj_image_t *image,
         pcol = cmap[i].pcol;
         src = old_comps[cmp].data;
         assert(src); /* verified above */
-        max = new_comps[i].w * new_comps[i].h;
+        max = (OPJ_SIZE_T)new_comps[i].w * new_comps[i].h;
 
         /* Direct use: */
         if (cmap[i].mtyp == 0) {
@@ -1130,7 +1157,7 @@ static OPJ_BOOL opj_jp2_apply_pclr(opj_image_t *image,
                 }
 
                 /* The colour */
-                dst[j] = (OPJ_INT32)entries[k * nr_channels + pcol];
+                dst[j] = (OPJ_INT32)entries[(OPJ_SIZE_T)k * nr_channels + pcol];
             }
         }
     }
@@ -1467,8 +1494,6 @@ static OPJ_BOOL opj_jp2_read_colr(opj_jp2_t *jp2,
                                   opj_event_mgr_t * p_manager
                                  )
 {
-    OPJ_UINT32 l_value;
-
     /* preconditions */
     assert(jp2 != 00);
     assert(p_colr_header_data != 00);
@@ -1504,16 +1529,16 @@ static OPJ_BOOL opj_jp2_read_colr(opj_jp2_t *jp2,
                           p_colr_header_size);
             return OPJ_FALSE;
         }
+
+        opj_read_bytes(p_colr_header_data, &jp2->enumcs, 4);        /* EnumCS */
+        p_colr_header_data += 4;
+
         if ((p_colr_header_size > 7) &&
                 (jp2->enumcs != 14)) { /* handled below for CIELab) */
             /* testcase Altona_Technical_v20_x4.pdf */
             opj_event_msg(p_manager, EVT_WARNING, "Bad COLR header box (bad size: %d)\n",
                           p_colr_header_size);
         }
-
-        opj_read_bytes(p_colr_header_data, &jp2->enumcs, 4);        /* EnumCS */
-
-        p_colr_header_data += 4;
 
         if (jp2->enumcs == 14) { /* CIELab */
             OPJ_UINT32 *cielab;
@@ -1566,21 +1591,28 @@ static OPJ_BOOL opj_jp2_read_colr(opj_jp2_t *jp2,
         jp2->color.jp2_has_colr = 1;
     } else if (jp2->meth == 2) {
         /* ICC profile */
-        OPJ_INT32 it_icc_value = 0;
-        OPJ_INT32 icc_len = (OPJ_INT32)p_colr_header_size - 3;
+        OPJ_UINT32 icc_len = p_colr_header_size - 3U;
 
-        jp2->color.icc_profile_len = (OPJ_UINT32)icc_len;
-        jp2->color.icc_profile_buf = (OPJ_BYTE*) opj_calloc(1, (size_t)icc_len);
+        if (icc_len == 0U) {
+            opj_event_msg(p_manager, EVT_ERROR,
+                          "Bad COLR header box (empty ICC profile)\n");
+            return OPJ_FALSE;
+        }
+
+        if (jp2->color.icc_profile_buf) {
+            opj_free(jp2->color.icc_profile_buf);
+            jp2->color.icc_profile_buf = NULL;
+            jp2->color.icc_profile_len = 0;
+        }
+
+        jp2->color.icc_profile_len = icc_len;
+        jp2->color.icc_profile_buf = (OPJ_BYTE*) opj_malloc((size_t)icc_len);
         if (!jp2->color.icc_profile_buf) {
             jp2->color.icc_profile_len = 0;
             return OPJ_FALSE;
         }
 
-        for (it_icc_value = 0; it_icc_value < icc_len; ++it_icc_value) {
-            opj_read_bytes(p_colr_header_data, &l_value, 1);    /* icc values */
-            ++p_colr_header_data;
-            jp2->color.icc_profile_buf[it_icc_value] = (OPJ_BYTE) l_value;
-        }
+        memcpy(jp2->color.icc_profile_buf, p_colr_header_data, (size_t)icc_len);
 
         jp2->color.jp2_has_colr = 1;
     } else if (jp2->meth > 2) {

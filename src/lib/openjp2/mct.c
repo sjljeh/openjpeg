@@ -168,9 +168,10 @@ void opj_mct_decode(
         OPJ_INT32 y = c0[i];
         OPJ_INT32 u = c1[i];
         OPJ_INT32 v = c2[i];
-        OPJ_INT32 g = y - ((u + v) >> 2);
-        OPJ_INT32 r = v + g;
-        OPJ_INT32 b = u + g;
+        OPJ_INT32 g = opj_int_sub_no_overflow(y,
+                                              opj_int_add_no_overflow(u, v) >> 2);
+        OPJ_INT32 r = opj_int_add_no_overflow(v, g);
+        OPJ_INT32 b = opj_int_add_no_overflow(u, g);
         c0[i] = r;
         c1[i] = g;
         c2[i] = b;
@@ -188,9 +189,10 @@ void opj_mct_decode(
         OPJ_INT32 y = c0[i];
         OPJ_INT32 u = c1[i];
         OPJ_INT32 v = c2[i];
-        OPJ_INT32 g = y - ((u + v) >> 2);
-        OPJ_INT32 r = v + g;
-        OPJ_INT32 b = u + g;
+        OPJ_INT32 g = opj_int_sub_no_overflow(y,
+                                              opj_int_add_no_overflow(u, v) >> 2);
+        OPJ_INT32 r = opj_int_add_no_overflow(v, g);
+        OPJ_INT32 b = opj_int_add_no_overflow(u, g);
         c0[i] = r;
         c1[i] = g;
         c2[i] = b;
@@ -203,6 +205,9 @@ void opj_mct_decode(
 /* </summary> */
 OPJ_FLOAT64 opj_mct_getnorm(OPJ_UINT32 compno)
 {
+    if (compno >= 3U) {
+        return 1.0;
+    }
     return opj_mct_norms[compno];
 }
 
@@ -342,6 +347,9 @@ void opj_mct_decode_real(
 /* </summary> */
 OPJ_FLOAT64 opj_mct_getnorm_real(OPJ_UINT32 compno)
 {
+    if (compno >= 3U) {
+        return 1.0;
+    }
     return opj_mct_norms_real[compno];
 }
 
@@ -357,7 +365,7 @@ OPJ_BOOL opj_mct_encode_custom(
     OPJ_SIZE_T i;
     OPJ_UINT32 j;
     OPJ_UINT32 k;
-    OPJ_UINT32 lNbMatCoeff = pNbComp * pNbComp;
+    OPJ_SIZE_T lNbMatCoeff;
     OPJ_INT32 * lCurrentData = 00;
     OPJ_INT32 * lCurrentMatrix = 00;
     OPJ_INT32 ** lData = (OPJ_INT32 **) pData;
@@ -365,6 +373,18 @@ OPJ_BOOL opj_mct_encode_custom(
     OPJ_INT32 * lMctPtr;
 
     OPJ_ARG_NOT_USED(isSigned);
+
+    if (!pCodingdata || !pData || pNbComp == 0U) {
+        return OPJ_FALSE;
+    }
+    if (pNbComp > SIZE_MAX / pNbComp) {
+        return OPJ_FALSE;
+    }
+    lNbMatCoeff = (OPJ_SIZE_T)pNbComp * pNbComp;
+    if (lNbMatCoeff > SIZE_MAX - pNbComp ||
+            (pNbComp + lNbMatCoeff) > SIZE_MAX / sizeof(OPJ_INT32)) {
+        return OPJ_FALSE;
+    }
 
     lCurrentData = (OPJ_INT32 *) opj_malloc((pNbComp + lNbMatCoeff) * sizeof(
             OPJ_INT32));
@@ -418,7 +438,13 @@ OPJ_BOOL opj_mct_decode_custom(
 
     OPJ_ARG_NOT_USED(isSigned);
 
-    lCurrentData = (OPJ_FLOAT32 *) opj_malloc(2 * pNbComp * sizeof(OPJ_FLOAT32));
+    if (!pDecodingData || !pData || pNbComp == 0U ||
+            (OPJ_SIZE_T)pNbComp > SIZE_MAX / (2U * sizeof(OPJ_FLOAT32))) {
+        return OPJ_FALSE;
+    }
+
+    lCurrentData = (OPJ_FLOAT32 *) opj_malloc(2U * (OPJ_SIZE_T)pNbComp * sizeof(
+                       OPJ_FLOAT32));
     if (! lCurrentData) {
         return OPJ_FALSE;
     }

@@ -1361,7 +1361,7 @@ void opj_dwt_encode_and_deinterleave_h_one_row(void* rowIn,
     } else {
         if (width == 1) {
             row[0] *= 2;
-        } else {
+        } else if (width > 1) {
             OPJ_INT32 i;
             tmp[sn + 0] = row[0] - row[1];
             for (i = 1; i < sn; i++) {
@@ -1393,7 +1393,7 @@ void opj_dwt_encode_and_deinterleave_h_one_row_real(void* rowIn,
     OPJ_FLOAT32* OPJ_RESTRICT tmp = (OPJ_FLOAT32*)tmpIn;
     const OPJ_INT32 sn = (OPJ_INT32)((width + (even ? 1 : 0)) >> 1);
     const OPJ_INT32 dn = (OPJ_INT32)(width - (OPJ_UINT32)sn);
-    if (width == 1) {
+    if (width <= 1) {
         return;
     }
     memcpy(tmp, row, width * sizeof(OPJ_FLOAT32));
@@ -1572,6 +1572,10 @@ static void opj_dwt_encode_and_deinterleave_v(
     OPJ_INT32* OPJ_RESTRICT tmp = (OPJ_INT32 * OPJ_RESTRICT)tmpIn;
     const OPJ_UINT32 sn = (height + (even ? 1 : 0)) >> 1;
     const OPJ_UINT32 dn = height - sn;
+
+    if (height == 0 || cols == 0) {
+        return;
+    }
 
     opj_dwt_fetch_cols_vertical_pass(arrayIn, tmpIn, height, stride_width, cols);
 
@@ -1884,7 +1888,7 @@ static void opj_dwt_encode_and_deinterleave_v_real(
     const OPJ_INT32 dn = (OPJ_INT32)(height - (OPJ_UINT32)sn);
     OPJ_INT32 a, b;
 
-    if (height == 1) {
+    if (height <= 1 || cols == 0) {
         return;
     }
 
@@ -1995,6 +1999,12 @@ static INLINE OPJ_BOOL opj_dwt_encode_procedure(opj_thread_pool_t* tp,
         rh  = (OPJ_UINT32)(l_cur_res->y1 - l_cur_res->y0);
         rw1 = (OPJ_UINT32)(l_last_res->x1 - l_last_res->x0);
         rh1 = (OPJ_UINT32)(l_last_res->y1 - l_last_res->y0);
+
+        if (rw == 0 || rh == 0) {
+            l_cur_res = l_last_res;
+            --l_last_res;
+            continue;
+        }
 
         cas_row = l_cur_res->x0 & 1;
         cas_col = l_cur_res->y0 & 1;
@@ -2533,7 +2543,9 @@ static void opj_dwt_decode_partial_1(OPJ_INT32 *a, OPJ_INT32 dn, OPJ_INT32 sn,
                 OPJ_INT32 i_max;
 
                 /* Left-most case */
-                OPJ_S(i) -= (OPJ_D_(i - 1) + OPJ_D_(i) + 2) >> 2;
+                OPJ_S(i) = opj_int_sub_no_overflow(OPJ_S(i),
+                                                   opj_int_add_no_overflow(
+                                                       opj_int_add_no_overflow(OPJ_D_(i - 1), OPJ_D_(i)), 2) >> 2);
                 i ++;
 
                 i_max = win_l_x1;
@@ -2542,11 +2554,15 @@ static void opj_dwt_decode_partial_1(OPJ_INT32 *a, OPJ_INT32 dn, OPJ_INT32 sn,
                 }
                 for (; i < i_max; i++) {
                     /* No bound checking */
-                    OPJ_S(i) -= (OPJ_D(i - 1) + OPJ_D(i) + 2) >> 2;
+                    OPJ_S(i) = opj_int_sub_no_overflow(OPJ_S(i),
+                                                       opj_int_add_no_overflow(
+                                                           opj_int_add_no_overflow(OPJ_D(i - 1), OPJ_D(i)), 2) >> 2);
                 }
                 for (; i < win_l_x1; i++) {
                     /* Right-most case */
-                    OPJ_S(i) -= (OPJ_D_(i - 1) + OPJ_D_(i) + 2) >> 2;
+                    OPJ_S(i) = opj_int_sub_no_overflow(OPJ_S(i),
+                                                       opj_int_add_no_overflow(
+                                                           opj_int_add_no_overflow(OPJ_D_(i - 1), OPJ_D_(i)), 2) >> 2);
                 }
             }
 
@@ -2558,11 +2574,13 @@ static void opj_dwt_decode_partial_1(OPJ_INT32 *a, OPJ_INT32 dn, OPJ_INT32 sn,
                 }
                 for (; i < i_max; i++) {
                     /* No bound checking */
-                    OPJ_D(i) += (OPJ_S(i) + OPJ_S(i + 1)) >> 1;
+                    OPJ_D(i) = opj_int_add_no_overflow(OPJ_D(i),
+                                                       opj_int_add_no_overflow(OPJ_S(i), OPJ_S(i + 1)) >> 1);
                 }
                 for (; i < win_h_x1; i++) {
                     /* Right-most case */
-                    OPJ_D(i) += (OPJ_S_(i) + OPJ_S_(i + 1)) >> 1;
+                    OPJ_D(i) = opj_int_add_no_overflow(OPJ_D(i),
+                                                       opj_int_add_no_overflow(OPJ_S_(i), OPJ_S_(i + 1)) >> 1);
                 }
             }
         }
@@ -2624,7 +2642,10 @@ static void opj_dwt_decode_partial_1_parallel(OPJ_INT32 *a,
 
                 /* Left-most case */
                 for (off = 0; off < 4; off++) {
-                    OPJ_S_off(i, off) -= (OPJ_D__off(i - 1, off) + OPJ_D__off(i, off) + 2) >> 2;
+                    OPJ_S_off(i, off) = opj_int_sub_no_overflow(
+                                            OPJ_S_off(i, off),
+                                            opj_int_add_no_overflow(
+                                                opj_int_add_no_overflow(OPJ_D__off(i - 1, off), OPJ_D__off(i, off)), 2) >> 2);
                 }
                 i ++;
 
@@ -2657,13 +2678,19 @@ static void opj_dwt_decode_partial_1_parallel(OPJ_INT32 *a,
                 for (; i < i_max; i++) {
                     /* No bound checking */
                     for (off = 0; off < 4; off++) {
-                        OPJ_S_off(i, off) -= (OPJ_D_off(i - 1, off) + OPJ_D_off(i, off) + 2) >> 2;
+                        OPJ_S_off(i, off) = opj_int_sub_no_overflow(
+                                                OPJ_S_off(i, off),
+                                                opj_int_add_no_overflow(
+                                                    opj_int_add_no_overflow(OPJ_D_off(i - 1, off), OPJ_D_off(i, off)), 2) >> 2);
                     }
                 }
                 for (; i < win_l_x1; i++) {
                     /* Right-most case */
                     for (off = 0; off < 4; off++) {
-                        OPJ_S_off(i, off) -= (OPJ_D__off(i - 1, off) + OPJ_D__off(i, off) + 2) >> 2;
+                        OPJ_S_off(i, off) = opj_int_sub_no_overflow(
+                                                OPJ_S_off(i, off),
+                                                opj_int_add_no_overflow(
+                                                    opj_int_add_no_overflow(OPJ_D__off(i - 1, off), OPJ_D__off(i, off)), 2) >> 2);
                     }
                 }
             }
@@ -2696,13 +2723,17 @@ static void opj_dwt_decode_partial_1_parallel(OPJ_INT32 *a,
                 for (; i < i_max; i++) {
                     /* No bound checking */
                     for (off = 0; off < 4; off++) {
-                        OPJ_D_off(i, off) += (OPJ_S_off(i, off) + OPJ_S_off(i + 1, off)) >> 1;
+                        OPJ_D_off(i, off) = opj_int_add_no_overflow(
+                                                OPJ_D_off(i, off),
+                                                opj_int_add_no_overflow(OPJ_S_off(i, off), OPJ_S_off(i + 1, off)) >> 1);
                     }
                 }
                 for (; i < win_h_x1; i++) {
                     /* Right-most case */
                     for (off = 0; off < 4; off++) {
-                        OPJ_D_off(i, off) += (OPJ_S__off(i, off) + OPJ_S__off(i + 1, off)) >> 1;
+                        OPJ_D_off(i, off) = opj_int_add_no_overflow(
+                                                OPJ_D_off(i, off),
+                                                opj_int_add_no_overflow(OPJ_S__off(i, off), OPJ_S__off(i + 1, off)) >> 1);
                     }
                 }
             }
@@ -2909,6 +2940,9 @@ static OPJ_BOOL opj_dwt_decode_partial_tile(
         opj_sparse_array_int32_free(sa);
         return OPJ_FALSE;
     }
+    /* Zero-initialize working buffer to prevent uninitialized reads during
+     * partial-decode 5/3 vertical and horizontal DWT (issue #1686). */
+    memset(h.mem, 0, h_mem_size);
 
     v.mem = h.mem;
 
@@ -3040,6 +3074,14 @@ static OPJ_BOOL opj_dwt_decode_partial_tile(
 
         for (i = win_tr_x0; i < win_tr_x1;) {
             OPJ_UINT32 nb_cols = opj_uint_min(4U, win_tr_x1 - i);
+            /* Clear boundary entries in v.mem (shared with h.mem) to avoid
+             * reading stale/uninitialized edge values (issue #1686). */
+            if (win_tr_y1 >= 1 && win_tr_y1 < rh) {
+                memset(v.mem + 4 * (win_tr_y1 - 1), 0, 4 * sizeof(OPJ_INT32));
+            }
+            if (win_tr_y1 < rh) {
+                memset(v.mem + 4 * win_tr_y1, 0, 4 * sizeof(OPJ_INT32));
+            }
             opj_dwt_interleave_partial_v(v.mem,
                                          v.cas,
                                          sa,
