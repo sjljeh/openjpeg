@@ -1879,20 +1879,20 @@ OPJ_BOOL opj_tcd_update_tile_data(opj_tcd_t *p_tcd,
 
         switch (l_size_comp) {
         case 1: {
-            OPJ_CHAR * l_dest_ptr = (OPJ_CHAR *) p_dest;
+            OPJ_INT8 * l_dest_ptr = (OPJ_INT8 *) p_dest;
             const OPJ_INT32 * l_src_ptr = l_src_data;
 
             if (l_img_comp->sgnd) {
                 for (j = 0; j < l_height; ++j) {
                     for (k = 0; k < l_width; ++k) {
-                        *(l_dest_ptr++) = (OPJ_CHAR)(*(l_src_ptr++));
+                        *(l_dest_ptr++) = (OPJ_INT8)(*(l_src_ptr++));
                     }
                     l_src_ptr += l_stride;
                 }
             } else {
                 for (j = 0; j < l_height; ++j) {
                     for (k = 0; k < l_width; ++k) {
-                        *(l_dest_ptr++) = (OPJ_CHAR)((*(l_src_ptr++)) & 0xff);
+                        *(l_dest_ptr++) = (OPJ_INT8)((*(l_src_ptr++)) & 0xff);
                     }
                     l_src_ptr += l_stride;
                 }
@@ -2765,7 +2765,7 @@ OPJ_BOOL opj_tcd_copy_tile_data(opj_tcd_t *p_tcd,
 
         switch (l_size_comp) {
         case 1: {
-            OPJ_CHAR * l_src_ptr = (OPJ_CHAR *) p_src;
+            OPJ_INT8 * l_src_ptr = (OPJ_INT8 *) p_src;
             OPJ_INT32 * l_dest_ptr = l_tilec->data;
 
             if (l_img_comp->sgnd) {
@@ -2783,30 +2783,31 @@ OPJ_BOOL opj_tcd_copy_tile_data(opj_tcd_t *p_tcd,
         break;
         case 2: {
             OPJ_INT32 * l_dest_ptr = l_tilec->data;
-            OPJ_INT16 * l_src_ptr = (OPJ_INT16 *) p_src;
 
             if (l_img_comp->sgnd) {
                 for (j = 0; j < l_nb_elem; ++j) {
-                    *(l_dest_ptr++) = (OPJ_INT32)(*(l_src_ptr++));
+                    OPJ_INT16 val;
+                    memcpy(&val, p_src, sizeof(val));
+                    p_src += sizeof(val);
+                    *(l_dest_ptr++) = (OPJ_INT32)val;
                 }
             } else {
                 for (j = 0; j < l_nb_elem; ++j) {
-                    *(l_dest_ptr++) = (*(l_src_ptr++)) & 0xffff;
+                    OPJ_UINT16 val;
+                    memcpy(&val, p_src, sizeof(val));
+                    p_src += sizeof(val);
+                    *(l_dest_ptr++) = (OPJ_INT32)val;
                 }
             }
-
-            p_src = (OPJ_BYTE*) l_src_ptr;
         }
         break;
         case 4: {
-            OPJ_INT32 * l_src_ptr = (OPJ_INT32 *) p_src;
             OPJ_INT32 * l_dest_ptr = l_tilec->data;
 
-            for (j = 0; j < l_nb_elem; ++j) {
-                *(l_dest_ptr++) = (OPJ_INT32)(*(l_src_ptr++));
+            if (l_nb_elem > 0) {
+                memcpy(l_dest_ptr, p_src, (OPJ_SIZE_T)l_nb_elem * sizeof(OPJ_INT32));
+                p_src += (OPJ_SIZE_T)l_nb_elem * sizeof(OPJ_INT32);
             }
-
-            p_src = (OPJ_BYTE*) l_src_ptr;
         }
         break;
         }

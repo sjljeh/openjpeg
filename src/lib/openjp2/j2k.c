@@ -382,7 +382,7 @@ static void opj_get_tile_dimensions(opj_image_t * l_image,
                                     OPJ_UINT32* l_offset_y,
                                     OPJ_UINT32* l_image_width,
                                     OPJ_UINT32* l_stride,
-                                    OPJ_UINT32* l_tile_offset);
+                                    OPJ_SIZE_T* l_tile_offset);
 
 static void opj_j2k_get_tile_data(opj_tcd_t * p_tcd, OPJ_BYTE * p_data);
 
@@ -1671,11 +1671,28 @@ static OPJ_BOOL opj_j2k_check_poc_val(const opj_poc_t *p_pocs,
     OPJ_UINT32 index, resno, compno, layno;
     OPJ_UINT32 i;
     OPJ_UINT32 step_c = 1;
-    OPJ_UINT32 step_r = p_num_comps * step_c;
-    OPJ_UINT32 step_l = p_nb_resolutions * step_r;
+    OPJ_UINT32 step_r;
+    OPJ_UINT32 step_l;
     OPJ_BOOL loss = OPJ_FALSE;
 
     assert(p_nb_pocs > 0);
+
+    if (p_num_comps == 0 || p_nb_resolutions == 0 || p_num_layers == 0) {
+        return OPJ_TRUE;
+    }
+    step_r = p_num_comps * step_c;
+    if (p_nb_resolutions > UINT_MAX / step_r) {
+        opj_event_msg(p_manager, EVT_ERROR,
+                      "Integer overflow checking POC values.\n");
+        return OPJ_FALSE;
+    }
+    step_l = p_nb_resolutions * step_r;
+    if ((OPJ_SIZE_T)step_l > SIZE_MAX / p_num_layers ||
+            (OPJ_SIZE_T)step_l * p_num_layers > SIZE_MAX / sizeof(OPJ_UINT32)) {
+        opj_event_msg(p_manager, EVT_ERROR,
+                      "Not enough memory for checking the poc values.\n");
+        return OPJ_FALSE;
+    }
 
     packet_array = (OPJ_UINT32*) opj_calloc((size_t)step_l * p_num_layers,
                                             sizeof(OPJ_UINT32));
@@ -5329,7 +5346,7 @@ static OPJ_BOOL opj_j2k_update_rates(opj_j2k_t *p_j2k,
     opj_image_comp_t * l_img_comp = 00;
 
     OPJ_UINT32 i, j, k;
-    OPJ_INT32 l_x0, l_y0, l_x1, l_y1;
+    OPJ_UINT32 l_x0, l_y0, l_x1, l_y1;
     OPJ_FLOAT32 * l_rates = 0;
     OPJ_FLOAT32 l_sot_remove;
     OPJ_UINT32 l_bits_empty, l_size_pixel;
@@ -5365,23 +5382,25 @@ static OPJ_BOOL opj_j2k_update_rates(opj_j2k_t *p_j2k,
                                    (OPJ_FLOAT32)l_tcp->numlayers;
 
             /* 4 borders of the tile rescale on the image if necessary */
-            l_x0 = opj_int_max((OPJ_INT32)(l_cp->tx0 + j * l_cp->tdx),
-                               (OPJ_INT32)l_image->x0);
-            l_y0 = opj_int_max((OPJ_INT32)(l_cp->ty0 + i * l_cp->tdy),
-                               (OPJ_INT32)l_image->y0);
-            l_x1 = opj_int_min((OPJ_INT32)(l_cp->tx0 + (j + 1) * l_cp->tdx),
-                               (OPJ_INT32)l_image->x1);
-            l_y1 = opj_int_min((OPJ_INT32)(l_cp->ty0 + (i + 1) * l_cp->tdy),
-                               (OPJ_INT32)l_image->y1);
+            {
+                OPJ_UINT64 l_tx0 = (OPJ_UINT64)l_cp->tx0 + (OPJ_UINT64)j * l_cp->tdx;
+                OPJ_UINT64 l_ty0 = (OPJ_UINT64)l_cp->ty0 + (OPJ_UINT64)i * l_cp->tdy;
+                OPJ_UINT64 l_tx1 = (OPJ_UINT64)l_cp->tx0 + ((OPJ_UINT64)j + 1U) * l_cp->tdx;
+                OPJ_UINT64 l_ty1 = (OPJ_UINT64)l_cp->ty0 + ((OPJ_UINT64)i + 1U) * l_cp->tdy;
+                l_x0 = (l_tx0 > l_image->x0) ? (OPJ_UINT32)l_tx0 : l_image->x0;
+                l_y0 = (l_ty0 > l_image->y0) ? (OPJ_UINT32)l_ty0 : l_image->y0;
+                l_x1 = (l_tx1 < l_image->x1) ? (OPJ_UINT32)l_tx1 : l_image->x1;
+                l_y1 = (l_ty1 < l_image->y1) ? (OPJ_UINT32)l_ty1 : l_image->y1;
+            }
 
             l_rates = l_tcp->rates;
 
             /* Modification of the RATE >> */
             for (k = 0; k < l_tcp->numlayers; ++k) {
                 if (*l_rates > 0.0f) {
-                    *l_rates = (OPJ_FLOAT32)(((OPJ_FLOAT64)l_size_pixel * (OPJ_UINT32)(
-                                                  l_x1 - l_x0) *
-                                              (OPJ_UINT32)(l_y1 - l_y0))
+                    OPJ_UINT32 l_dx = (l_x1 > l_x0) ? (l_x1 - l_x0) : 0U;
+                    OPJ_UINT32 l_dy = (l_y1 > l_y0) ? (l_y1 - l_y0) : 0U;
+                    *l_rates = (OPJ_FLOAT32)(((OPJ_FLOAT64)l_size_pixel * l_dx * l_dy)
                                              / ((*l_rates) * (OPJ_FLOAT32)l_bits_empty))
                                -
                                l_offset;
@@ -5872,8 +5891,11 @@ static OPJ_BOOL opj_j2k_read_mct(opj_j2k_t *p_j2k,
     OPJ_UINT32 i;
     opj_tcp_t *l_tcp = 00;
     OPJ_UINT32 l_tmp;
+    OPJ_UINT32 l_imct;
     OPJ_UINT32 l_indix;
+    OPJ_BOOL l_is_new_record = OPJ_FALSE;
     opj_mct_data_t * l_mct_data;
+    OPJ_BYTE * l_new_data = 00;
 
     /* preconditions */
     assert(p_header_data != 00);
@@ -5903,10 +5925,26 @@ static OPJ_BOOL opj_j2k_read_mct(opj_j2k_t *p_j2k,
     }
 
     /* Imct -> no need for other values, take the first, type is double with decorrelation x0000 1101 0000 0000*/
-    opj_read_bytes(p_header_data, &l_tmp, 2);                       /* Imct */
+    opj_read_bytes(p_header_data, &l_imct, 2);                      /* Imct */
     p_header_data += 2;
 
-    l_indix = l_tmp & 0xff;
+    opj_read_bytes(p_header_data, &l_tmp, 2);                       /* Ymct */
+    p_header_data += 2;
+    if (l_tmp != 0) {
+        opj_event_msg(p_manager, EVT_WARNING,
+                      "Cannot take in charge multiple MCT markers\n");
+        return OPJ_TRUE;
+    }
+
+    p_header_size -= 6;
+    l_new_data = (OPJ_BYTE*)opj_malloc(p_header_size);
+    if (! l_new_data) {
+        opj_event_msg(p_manager, EVT_ERROR, "Error reading MCT marker\n");
+        return OPJ_FALSE;
+    }
+    memcpy(l_new_data, p_header_data, p_header_size);
+
+    l_indix = l_imct & 0xff;
     l_mct_data = l_tcp->m_mct_records;
 
     for (i = 0; i < l_tcp->m_nb_mct_records; ++i) {
@@ -5919,23 +5957,37 @@ static OPJ_BOOL opj_j2k_read_mct(opj_j2k_t *p_j2k,
     /* NOT FOUND */
     if (i == l_tcp->m_nb_mct_records) {
         if (l_tcp->m_nb_mct_records == l_tcp->m_nb_max_mct_records) {
+            OPJ_UINT32 l_new_max_records;
             opj_mct_data_t *new_mct_records;
-            l_tcp->m_nb_max_mct_records += OPJ_J2K_MCT_DEFAULT_NB_RECORDS;
-
-            new_mct_records = (opj_mct_data_t *) opj_realloc(l_tcp->m_mct_records,
-                              l_tcp->m_nb_max_mct_records * sizeof(opj_mct_data_t));
-            if (! new_mct_records) {
-                opj_free(l_tcp->m_mct_records);
-                l_tcp->m_mct_records = NULL;
-                l_tcp->m_nb_max_mct_records = 0;
-                l_tcp->m_nb_mct_records = 0;
+            if (l_tcp->m_nb_max_mct_records >
+                    UINT_MAX - OPJ_J2K_MCT_DEFAULT_NB_RECORDS) {
+                opj_free(l_new_data);
+                opj_event_msg(p_manager, EVT_ERROR, "Too many MCT records\n");
+                return OPJ_FALSE;
+            }
+            l_new_max_records = l_tcp->m_nb_max_mct_records +
+                                OPJ_J2K_MCT_DEFAULT_NB_RECORDS;
+            if ((OPJ_SIZE_T)l_new_max_records > SIZE_MAX / sizeof(opj_mct_data_t)) {
+                opj_free(l_new_data);
                 opj_event_msg(p_manager, EVT_ERROR, "Not enough memory to read MCT marker\n");
                 return OPJ_FALSE;
             }
 
-            /* Update m_mcc_records[].m_offset_array and m_decorrelation_array
-             * to point to the new addresses */
-            if (new_mct_records != l_tcp->m_mct_records) {
+            /* Allocate new block and relocate MCC pointers while old block is still
+             * live, avoiding undefined behavior from pointer arithmetic on freed
+             * memory (issue #1626). */
+            new_mct_records = (opj_mct_data_t *) opj_calloc(
+                                  l_new_max_records, sizeof(opj_mct_data_t));
+            if (! new_mct_records) {
+                opj_free(l_new_data);
+                opj_event_msg(p_manager, EVT_ERROR, "Not enough memory to read MCT marker\n");
+                return OPJ_FALSE;
+            }
+
+            if (l_tcp->m_mct_records) {
+                memcpy(new_mct_records, l_tcp->m_mct_records,
+                       (OPJ_SIZE_T)l_tcp->m_nb_mct_records * sizeof(opj_mct_data_t));
+
                 for (i = 0; i < l_tcp->m_nb_mcc_records; ++i) {
                     opj_simple_mcc_decorrelation_data_t* l_mcc_record =
                         &(l_tcp->m_mcc_records[i]);
@@ -5952,16 +6004,15 @@ static OPJ_BOOL opj_j2k_read_mct(opj_j2k_t *p_j2k,
                              l_tcp->m_mct_records);
                     }
                 }
+                opj_free(l_tcp->m_mct_records);
             }
 
             l_tcp->m_mct_records = new_mct_records;
-            l_mct_data = l_tcp->m_mct_records + l_tcp->m_nb_mct_records;
-            memset(l_mct_data, 0, (l_tcp->m_nb_max_mct_records - l_tcp->m_nb_mct_records) *
-                   sizeof(opj_mct_data_t));
+            l_tcp->m_nb_max_mct_records = l_new_max_records;
         }
 
         l_mct_data = l_tcp->m_mct_records + l_tcp->m_nb_mct_records;
-        ++l_tcp->m_nb_mct_records;
+        l_is_new_record = OPJ_TRUE;
     }
 
     if (l_mct_data->m_data) {
@@ -5971,27 +6022,14 @@ static OPJ_BOOL opj_j2k_read_mct(opj_j2k_t *p_j2k,
     }
 
     l_mct_data->m_index = l_indix;
-    l_mct_data->m_array_type = (J2K_MCT_ARRAY_TYPE)((l_tmp  >> 8) & 3);
-    l_mct_data->m_element_type = (J2K_MCT_ELEMENT_TYPE)((l_tmp  >> 10) & 3);
-
-    opj_read_bytes(p_header_data, &l_tmp, 2);                       /* Ymct */
-    p_header_data += 2;
-    if (l_tmp != 0) {
-        opj_event_msg(p_manager, EVT_WARNING,
-                      "Cannot take in charge multiple MCT markers\n");
-        return OPJ_TRUE;
-    }
-
-    p_header_size -= 6;
-
-    l_mct_data->m_data = (OPJ_BYTE*)opj_malloc(p_header_size);
-    if (! l_mct_data->m_data) {
-        opj_event_msg(p_manager, EVT_ERROR, "Error reading MCT marker\n");
-        return OPJ_FALSE;
-    }
-    memcpy(l_mct_data->m_data, p_header_data, p_header_size);
-
+    l_mct_data->m_array_type = (J2K_MCT_ARRAY_TYPE)((l_imct  >> 8) & 3);
+    l_mct_data->m_element_type = (J2K_MCT_ELEMENT_TYPE)((l_imct  >> 10) & 3);
+    l_mct_data->m_data = l_new_data;
     l_mct_data->m_data_size = p_header_size;
+
+    if (l_is_new_record) {
+        ++l_tcp->m_nb_mct_records;
+    }
 
     return OPJ_TRUE;
 }
@@ -8132,8 +8170,28 @@ OPJ_BOOL opj_j2k_setup_encoder(opj_j2k_t *p_j2k,
 #endif /* USE_JPWL */
 
     /* initialize the multiple tiles */
+    /* Validate progression order enum (issue #1612) */
+    if (parameters->prog_order != OPJ_LRCP &&
+            parameters->prog_order != OPJ_RLCP &&
+            parameters->prog_order != OPJ_RPCL &&
+            parameters->prog_order != OPJ_PCRL &&
+            parameters->prog_order != OPJ_CPRL) {
+        opj_event_msg(p_manager, EVT_ERROR,
+                      "Invalid progression order (%d)\n",
+                      (int)parameters->prog_order);
+        return OPJ_FALSE;
+    }
+
     /* ---------------------------- */
-    cp->tcps = (opj_tcp_t*) opj_calloc(cp->tw * cp->th, sizeof(opj_tcp_t));
+    if (cp->tw == 0 || cp->th == 0 ||
+            cp->tw > UINT_MAX / cp->th ||
+            (OPJ_SIZE_T)cp->tw * cp->th > SIZE_MAX / sizeof(opj_tcp_t)) {
+        opj_event_msg(p_manager, EVT_ERROR,
+                      "Tile grid dimensions exceed system limits\n");
+        return OPJ_FALSE;
+    }
+    cp->tcps = (opj_tcp_t*) opj_calloc((OPJ_SIZE_T)cp->tw * cp->th,
+                                       sizeof(opj_tcp_t));
     if (!cp->tcps) {
         opj_event_msg(p_manager, EVT_ERROR,
                       "Not enough memory to allocate tile coding parameters\n");
@@ -8177,7 +8235,13 @@ OPJ_BOOL opj_j2k_setup_encoder(opj_j2k_t *p_j2k,
             /* initialisation of POC */
             for (i = 0; i < parameters->numpocs; i++) {
                 if (tileno + 1 == parameters->POC[i].tile)  {
-                    opj_poc_t *tcp_poc = &tcp->pocs[numpocs_tile];
+                    opj_poc_t *tcp_poc;
+                    if (numpocs_tile >= 32) {
+                        opj_event_msg(p_manager, EVT_ERROR,
+                                      "Too many POC entries for tile %u\n", tileno);
+                        return OPJ_FALSE;
+                    }
+                    tcp_poc = &tcp->pocs[numpocs_tile];
 
                     if (parameters->POC[numpocs_tile].compno0 >= image->numcomps) {
                         opj_event_msg(p_manager, EVT_ERROR,
@@ -8219,10 +8283,18 @@ OPJ_BOOL opj_j2k_setup_encoder(opj_j2k_t *p_j2k,
             return OPJ_FALSE;
         }
         if (parameters->mct_data) {
-
-            OPJ_UINT32 lMctSize = image->numcomps * image->numcomps * (OPJ_UINT32)sizeof(
-                                      OPJ_FLOAT32);
-            OPJ_FLOAT32 * lTmpBuf = (OPJ_FLOAT32*)opj_malloc(lMctSize);
+            OPJ_SIZE_T lMctSize;
+            OPJ_FLOAT32 * lTmpBuf;
+            if (image->numcomps > SIZE_MAX / image->numcomps ||
+                    (OPJ_SIZE_T)image->numcomps * image->numcomps >
+                    SIZE_MAX / sizeof(OPJ_FLOAT32)) {
+                opj_event_msg(p_manager, EVT_ERROR,
+                              "MCT matrix size exceeds system limits\n");
+                return OPJ_FALSE;
+            }
+            lMctSize = (OPJ_SIZE_T)image->numcomps * image->numcomps *
+                       sizeof(OPJ_FLOAT32);
+            lTmpBuf = (OPJ_FLOAT32*)opj_malloc(lMctSize);
             OPJ_INT32 * l_dc_shift = (OPJ_INT32 *)((OPJ_BYTE *) parameters->mct_data +
                                                    lMctSize);
 
@@ -10394,10 +10466,15 @@ static OPJ_BOOL opj_j2k_update_image_data(opj_tcd_t * p_tcd,
         } else if (l_img_comp_dest->data == NULL) {
             OPJ_SIZE_T l_width = l_img_comp_dest->w;
             OPJ_SIZE_T l_height = l_img_comp_dest->h;
+            /* Cap single-component full-image allocation at 1 GiB (256M samples)
+             * to mitigate SIZ header OOM bombs (issue #1678). */
+            const OPJ_SIZE_T l_max_comp_bytes = ((OPJ_SIZE_T)1U << 30);
 
-            if ((l_height == 0U) || (l_width > (SIZE_MAX / l_height)) ||
-                    l_width * l_height > SIZE_MAX / sizeof(OPJ_INT32)) {
-                /* would overflow */
+            if ((l_width == 0U) || (l_height == 0U) ||
+                    (l_width > (SIZE_MAX / l_height)) ||
+                    l_width * l_height > SIZE_MAX / sizeof(OPJ_INT32) ||
+                    l_width * l_height * sizeof(OPJ_INT32) > l_max_comp_bytes) {
+                /* would overflow or exceed safe allocation limit */
                 return OPJ_FALSE;
             }
             l_img_comp_dest->data = (OPJ_INT32*) opj_image_data_alloc(l_width * l_height *
@@ -10442,7 +10519,7 @@ static OPJ_BOOL opj_j2k_update_image_dimensions(opj_image_t* p_image,
 
     l_img_comp = p_image->comps;
     for (it_comp = 0; it_comp < p_image->numcomps; ++it_comp) {
-        OPJ_INT32 l_h, l_w;
+        OPJ_INT32 l_x1_res, l_x0_res, l_y1_res, l_y0_res;
         if (p_image->x0 > (OPJ_UINT32)INT_MAX ||
                 p_image->y0 > (OPJ_UINT32)INT_MAX ||
                 p_image->x1 > (OPJ_UINT32)INT_MAX ||
@@ -10451,31 +10528,39 @@ static OPJ_BOOL opj_j2k_update_image_dimensions(opj_image_t* p_image,
                           "Image coordinates above INT_MAX are not supported\n");
             return OPJ_FALSE;
         }
+        if (l_img_comp->dx == 0 || l_img_comp->dy == 0) {
+            opj_event_msg(p_manager, EVT_ERROR,
+                          "Invalid component subsampling factor (dx=%u, dy=%u)\n",
+                          l_img_comp->dx, l_img_comp->dy);
+            return OPJ_FALSE;
+        }
 
         l_img_comp->x0 = opj_uint_ceildiv(p_image->x0, l_img_comp->dx);
         l_img_comp->y0 = opj_uint_ceildiv(p_image->y0, l_img_comp->dy);
         l_comp_x1 = opj_int_ceildiv((OPJ_INT32)p_image->x1, (OPJ_INT32)l_img_comp->dx);
         l_comp_y1 = opj_int_ceildiv((OPJ_INT32)p_image->y1, (OPJ_INT32)l_img_comp->dy);
 
-        l_w = opj_int_ceildivpow2(l_comp_x1, (OPJ_INT32)l_img_comp->factor)
-              - opj_int_ceildivpow2((OPJ_INT32)l_img_comp->x0, (OPJ_INT32)l_img_comp->factor);
-        if (l_w < 0) {
+        l_x1_res = opj_int_ceildivpow2(l_comp_x1, (OPJ_INT32)l_img_comp->factor);
+        l_x0_res = opj_int_ceildivpow2((OPJ_INT32)l_img_comp->x0,
+                                       (OPJ_INT32)l_img_comp->factor);
+        if (l_x1_res < l_x0_res) {
             opj_event_msg(p_manager, EVT_ERROR,
-                          "Size x of the decoded component image is incorrect (comp[%d].w=%d).\n",
-                          it_comp, l_w);
+                          "Size x of the decoded component image is incorrect (comp[%d]).\n",
+                          it_comp);
             return OPJ_FALSE;
         }
-        l_img_comp->w = (OPJ_UINT32)l_w;
+        l_img_comp->w = (OPJ_UINT32)(l_x1_res - l_x0_res);
 
-        l_h = opj_int_ceildivpow2(l_comp_y1, (OPJ_INT32)l_img_comp->factor)
-              - opj_int_ceildivpow2((OPJ_INT32)l_img_comp->y0, (OPJ_INT32)l_img_comp->factor);
-        if (l_h < 0) {
+        l_y1_res = opj_int_ceildivpow2(l_comp_y1, (OPJ_INT32)l_img_comp->factor);
+        l_y0_res = opj_int_ceildivpow2((OPJ_INT32)l_img_comp->y0,
+                                       (OPJ_INT32)l_img_comp->factor);
+        if (l_y1_res < l_y0_res) {
             opj_event_msg(p_manager, EVT_ERROR,
-                          "Size y of the decoded component image is incorrect (comp[%d].h=%d).\n",
-                          it_comp, l_h);
+                          "Size y of the decoded component image is incorrect (comp[%d]).\n",
+                          it_comp);
             return OPJ_FALSE;
         }
-        l_img_comp->h = (OPJ_UINT32)l_h;
+        l_img_comp->h = (OPJ_UINT32)(l_y1_res - l_y0_res);
 
         l_img_comp++;
     }
@@ -12479,45 +12564,73 @@ OPJ_BOOL opj_j2k_get_tile(opj_j2k_t *p_j2k,
         return OPJ_FALSE;
     }
 
-    /* Compute the dimension of the desired tile*/
+    /* Compute the dimension of the desired tile using 64-bit arithmetic to
+     * prevent integer overflow (issue #1643). */
     l_tile_x = tile_index % p_j2k->m_cp.tw;
     l_tile_y = tile_index / p_j2k->m_cp.tw;
 
-    p_image->x0 = l_tile_x * p_j2k->m_cp.tdx + p_j2k->m_cp.tx0;
-    if (p_image->x0 < p_j2k->m_private_image->x0) {
-        p_image->x0 = p_j2k->m_private_image->x0;
-    }
-    p_image->x1 = (l_tile_x + 1) * p_j2k->m_cp.tdx + p_j2k->m_cp.tx0;
-    if (p_image->x1 > p_j2k->m_private_image->x1) {
-        p_image->x1 = p_j2k->m_private_image->x1;
-    }
+    {
+        OPJ_UINT64 l_tx0 = (OPJ_UINT64)l_tile_x * p_j2k->m_cp.tdx + p_j2k->m_cp.tx0;
+        OPJ_UINT64 l_tx1 = ((OPJ_UINT64)l_tile_x + 1U) * p_j2k->m_cp.tdx +
+                           p_j2k->m_cp.tx0;
+        OPJ_UINT64 l_ty0 = (OPJ_UINT64)l_tile_y * p_j2k->m_cp.tdy + p_j2k->m_cp.ty0;
+        OPJ_UINT64 l_ty1 = ((OPJ_UINT64)l_tile_y + 1U) * p_j2k->m_cp.tdy +
+                           p_j2k->m_cp.ty0;
 
-    p_image->y0 = l_tile_y * p_j2k->m_cp.tdy + p_j2k->m_cp.ty0;
-    if (p_image->y0 < p_j2k->m_private_image->y0) {
-        p_image->y0 = p_j2k->m_private_image->y0;
-    }
-    p_image->y1 = (l_tile_y + 1) * p_j2k->m_cp.tdy + p_j2k->m_cp.ty0;
-    if (p_image->y1 > p_j2k->m_private_image->y1) {
-        p_image->y1 = p_j2k->m_private_image->y1;
+        if (l_tx0 < p_j2k->m_private_image->x0) {
+            l_tx0 = p_j2k->m_private_image->x0;
+        }
+        if (l_tx1 > p_j2k->m_private_image->x1) {
+            l_tx1 = p_j2k->m_private_image->x1;
+        }
+        if (l_ty0 < p_j2k->m_private_image->y0) {
+            l_ty0 = p_j2k->m_private_image->y0;
+        }
+        if (l_ty1 > p_j2k->m_private_image->y1) {
+            l_ty1 = p_j2k->m_private_image->y1;
+        }
+        if (l_tx0 > l_tx1 || l_ty0 > l_ty1 ||
+                l_tx1 > (OPJ_UINT64)INT_MAX || l_ty1 > (OPJ_UINT64)INT_MAX) {
+            opj_event_msg(p_manager, EVT_ERROR,
+                          "Tile coordinates out of supported range\n");
+            return OPJ_FALSE;
+        }
+        p_image->x0 = (OPJ_UINT32)l_tx0;
+        p_image->x1 = (OPJ_UINT32)l_tx1;
+        p_image->y0 = (OPJ_UINT32)l_ty0;
+        p_image->y1 = (OPJ_UINT32)l_ty1;
     }
 
     l_img_comp = p_image->comps;
     for (compno = 0; compno < p_j2k->m_private_image->numcomps; ++compno) {
-        OPJ_INT32 l_comp_x1, l_comp_y1;
+        OPJ_UINT32 l_comp_x1, l_comp_y1;
+        OPJ_UINT32 l_x0_res, l_x1_res, l_y0_res, l_y1_res;
+
+        if (l_img_comp->dx == 0 || l_img_comp->dy == 0) {
+            opj_event_msg(p_manager, EVT_ERROR,
+                          "Invalid component subsampling factor\n");
+            return OPJ_FALSE;
+        }
 
         l_img_comp->factor = p_j2k->m_private_image->comps[compno].factor;
 
         l_img_comp->x0 = opj_uint_ceildiv(p_image->x0, l_img_comp->dx);
         l_img_comp->y0 = opj_uint_ceildiv(p_image->y0, l_img_comp->dy);
-        l_comp_x1 = opj_int_ceildiv((OPJ_INT32)p_image->x1, (OPJ_INT32)l_img_comp->dx);
-        l_comp_y1 = opj_int_ceildiv((OPJ_INT32)p_image->y1, (OPJ_INT32)l_img_comp->dy);
+        l_comp_x1 = opj_uint_ceildiv(p_image->x1, l_img_comp->dx);
+        l_comp_y1 = opj_uint_ceildiv(p_image->y1, l_img_comp->dy);
 
-        l_img_comp->w = (OPJ_UINT32)(opj_int_ceildivpow2(l_comp_x1,
-                                     (OPJ_INT32)l_img_comp->factor) - opj_int_ceildivpow2((OPJ_INT32)l_img_comp->x0,
-                                             (OPJ_INT32)l_img_comp->factor));
-        l_img_comp->h = (OPJ_UINT32)(opj_int_ceildivpow2(l_comp_y1,
-                                     (OPJ_INT32)l_img_comp->factor) - opj_int_ceildivpow2((OPJ_INT32)l_img_comp->y0,
-                                             (OPJ_INT32)l_img_comp->factor));
+        l_x0_res = opj_uint_ceildivpow2(l_img_comp->x0, l_img_comp->factor);
+        l_x1_res = opj_uint_ceildivpow2(l_comp_x1, l_img_comp->factor);
+        l_y0_res = opj_uint_ceildivpow2(l_img_comp->y0, l_img_comp->factor);
+        l_y1_res = opj_uint_ceildivpow2(l_comp_y1, l_img_comp->factor);
+
+        if (l_x1_res < l_x0_res || l_y1_res < l_y0_res) {
+            opj_event_msg(p_manager, EVT_ERROR,
+                          "Invalid tile component dimensions\n");
+            return OPJ_FALSE;
+        }
+        l_img_comp->w = l_x1_res - l_x0_res;
+        l_img_comp->h = l_y1_res - l_y0_res;
 
         l_img_comp++;
     }
@@ -12574,12 +12687,11 @@ OPJ_BOOL opj_j2k_set_decoded_resolution_factor(opj_j2k_t *p_j2k,
 {
     OPJ_UINT32 it_comp;
 
-    p_j2k->m_cp.m_specific_param.m_dec.m_reduce = res_factor;
-
     if (p_j2k->m_private_image) {
         if (p_j2k->m_private_image->comps) {
             if (p_j2k->m_specific_param.m_decoder.m_default_tcp) {
                 if (p_j2k->m_specific_param.m_decoder.m_default_tcp->tccps) {
+                    /* Validate all components before modifying m_reduce or factor */
                     for (it_comp = 0 ; it_comp < p_j2k->m_private_image->numcomps; it_comp++) {
                         OPJ_UINT32 max_res =
                             p_j2k->m_specific_param.m_decoder.m_default_tcp->tccps[it_comp].numresolutions;
@@ -12588,6 +12700,9 @@ OPJ_BOOL opj_j2k_set_decoded_resolution_factor(opj_j2k_t *p_j2k,
                                           "Resolution factor is greater than the maximum resolution in the component.\n");
                             return OPJ_FALSE;
                         }
+                    }
+                    p_j2k->m_cp.m_specific_param.m_dec.m_reduce = res_factor;
+                    for (it_comp = 0 ; it_comp < p_j2k->m_private_image->numcomps; it_comp++) {
                         p_j2k->m_private_image->comps[it_comp].factor = res_factor;
                     }
                     return OPJ_TRUE;
@@ -12882,7 +12997,7 @@ static void opj_get_tile_dimensions(opj_image_t * l_image,
                                     OPJ_UINT32* l_offset_y,
                                     OPJ_UINT32* l_image_width,
                                     OPJ_UINT32* l_stride,
-                                    OPJ_UINT32* l_tile_offset)
+                                    OPJ_SIZE_T* l_tile_offset)
 {
     OPJ_UINT32 l_remaining;
     *l_size_comp = l_img_comp->prec >> 3; /* (/8) */
@@ -12899,10 +13014,12 @@ static void opj_get_tile_dimensions(opj_image_t * l_image,
     *l_height = (OPJ_UINT32)(l_tilec->y1 - l_tilec->y0);
     *l_offset_x = opj_uint_ceildiv(l_image->x0, l_img_comp->dx);
     *l_offset_y = opj_uint_ceildiv(l_image->y0, l_img_comp->dy);
-    *l_image_width = opj_uint_ceildiv(l_image->x1 - l_image->x0, l_img_comp->dx);
+    /* Match component buffer width (issue #1693): ceildiv(x1, dx) - ceildiv(x0, dx) */
+    *l_image_width = opj_uint_ceildiv(l_image->x1, l_img_comp->dx) - *l_offset_x;
     *l_stride = *l_image_width - *l_width;
-    *l_tile_offset = ((OPJ_UINT32)l_tilec->x0 - *l_offset_x) + ((
-                         OPJ_UINT32)l_tilec->y0 - *l_offset_y) * *l_image_width;
+    *l_tile_offset = (OPJ_SIZE_T)((OPJ_UINT32)l_tilec->x0 - *l_offset_x) +
+                     (OPJ_SIZE_T)((OPJ_UINT32)l_tilec->y0 - *l_offset_y) *
+                     (OPJ_SIZE_T)(*l_image_width);
 }
 
 static void opj_j2k_get_tile_data(opj_tcd_t * p_tcd, OPJ_BYTE * p_data)
@@ -12915,7 +13032,8 @@ static void opj_j2k_get_tile_data(opj_tcd_t * p_tcd, OPJ_BYTE * p_data)
         opj_tcd_tilecomp_t * l_tilec = p_tcd->tcd_image->tiles->comps + i;
         opj_image_comp_t * l_img_comp = l_image->comps + i;
         OPJ_UINT32 l_size_comp, l_width, l_height, l_offset_x, l_offset_y,
-                   l_image_width, l_stride, l_tile_offset;
+                   l_image_width, l_stride;
+        OPJ_SIZE_T l_tile_offset;
 
         opj_get_tile_dimensions(l_image,
                                 l_tilec,
@@ -12933,11 +13051,11 @@ static void opj_j2k_get_tile_data(opj_tcd_t * p_tcd, OPJ_BYTE * p_data)
 
         switch (l_size_comp) {
         case 1: {
-            OPJ_CHAR * l_dest_ptr = (OPJ_CHAR*) p_data;
+            OPJ_INT8 * l_dest_ptr = (OPJ_INT8*) p_data;
             if (l_img_comp->sgnd) {
                 for (j = 0; j < l_height; ++j) {
                     for (k = 0; k < l_width; ++k) {
-                        *(l_dest_ptr) = (OPJ_CHAR)(*l_src_ptr);
+                        *(l_dest_ptr) = (OPJ_INT8)(*l_src_ptr);
                         ++l_dest_ptr;
                         ++l_src_ptr;
                     }
@@ -12946,7 +13064,7 @@ static void opj_j2k_get_tile_data(opj_tcd_t * p_tcd, OPJ_BYTE * p_data)
             } else {
                 for (j = 0; j < l_height; ++j) {
                     for (k = 0; k < l_width; ++k) {
-                        *(l_dest_ptr) = (OPJ_CHAR)((*l_src_ptr) & 0xff);
+                        *(l_dest_ptr) = (OPJ_INT8)((*l_src_ptr) & 0xff);
                         ++l_dest_ptr;
                         ++l_src_ptr;
                     }
