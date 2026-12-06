@@ -457,6 +457,26 @@ OPJ_BOOL opj_t2_decode_packets(opj_tcd_t* tcd,
 
         while (opj_pi_next(l_current_pi)) {
             OPJ_BOOL skip_packet = OPJ_FALSE;
+            OPJ_UINT32 l_prev_ppm_len = l_cp->ppm_len;
+            OPJ_UINT32 l_prev_ppt_len = l_tcp->ppt_len;
+
+            /* CVE-2023-39327: stop packet iteration immediately once all
+             * packet payload and PPM/PPT header bytes are exhausted. */
+            if (p_max_len == 0U &&
+                    !(l_cp->ppm == 1 && l_cp->ppm_len > 0U) &&
+                    !(l_tcp->ppt == 1 && l_tcp->ppt_len > 0U)) {
+                OPJ_UINT32 compno;
+                for (compno = 0; compno < l_image->numcomps; ++compno) {
+                    if (first_pass_failed[compno] &&
+                            l_image->comps[compno].resno_decoded == 0 &&
+                            p_tile->comps[compno].minimum_num_resolutions > 0) {
+                        l_image->comps[compno].resno_decoded =
+                            p_tile->comps[compno].minimum_num_resolutions - 1;
+                    }
+                }
+                break;
+            }
+
             JAS_FPRINTF(stderr,
                         "packet offset=00000166 prg=%d cmptno=%02d rlvlno=%02d prcno=%03d lyrno=%02d\n\n",
                         l_current_pi->poc.prg1, l_current_pi->compno, l_current_pi->resno,
@@ -482,7 +502,17 @@ OPJ_BOOL opj_t2_decode_packets(opj_tcd_t* tcd,
                 skip_packet = OPJ_TRUE;
                 for (bandno = 0; bandno < res->numbands; ++bandno) {
                     opj_tcd_band_t* band = &res->bands[bandno];
-                    opj_tcd_precinct_t* prec = &band->precincts[l_current_pi->precno];
+                    opj_tcd_precinct_t* prec;
+
+                    if (!band->precincts ||
+                            l_current_pi->precno >= (band->precincts_data_size /
+                                                     sizeof(opj_tcd_precinct_t))) {
+                        opj_event_msg(p_manager, EVT_ERROR, "Invalid precinct\n");
+                        opj_pi_destroy(l_pi, l_nb_pocs);
+                        opj_free(first_pass_failed);
+                        return OPJ_FALSE;
+                    }
+                    prec = &band->precincts[l_current_pi->precno];
 
                     if (opj_tcd_is_subband_area_of_interest(tcd,
                                                             l_current_pi->compno,
@@ -537,6 +567,22 @@ OPJ_BOOL opj_t2_decode_packets(opj_tcd_t* tcd,
 
             l_current_data += l_nb_bytes_read;
             p_max_len -= l_nb_bytes_read;
+
+            /* CVE-2023-39327: break on zero-progress packet to avoid unbounded looping */
+            if (l_nb_bytes_read == 0U &&
+                    l_cp->ppm_len == l_prev_ppm_len &&
+                    l_tcp->ppt_len == l_prev_ppt_len) {
+                OPJ_UINT32 compno;
+                for (compno = 0; compno < l_image->numcomps; ++compno) {
+                    if (first_pass_failed[compno] &&
+                            l_image->comps[compno].resno_decoded == 0 &&
+                            p_tile->comps[compno].minimum_num_resolutions > 0) {
+                        l_image->comps[compno].resno_decoded =
+                            p_tile->comps[compno].minimum_num_resolutions - 1;
+                    }
+                }
+                break;
+            }
 
             /* INDEX >> */
 #ifdef TODO_MSD
@@ -820,6 +866,7 @@ static OPJ_BOOL opj_t2_encode_packet(OPJ_UINT32 tileno,
             opj_event_msg(p_manager, EVT_ERROR,
                           "opj_t2_encode_packet(): accessing precno=%u >= %u\n",
                           precno, res->pw * res->ph);
+            opj_bio_destroy(bio);
             return OPJ_FALSE;
         }
 
@@ -1084,12 +1131,14 @@ static OPJ_BOOL opj_t2_read_packet_header(opj_t2_t* p_t2,
         /* reset tagtrees */
         for (bandno = 0; bandno < l_res->numbands; ++bandno) {
             if (!opj_tcd_is_band_empty(l_band)) {
-                opj_tcd_precinct_t *l_prc = &l_band->precincts[p_pi->precno];
-                if (!(p_pi->precno < (l_band->precincts_data_size / sizeof(
-                                          opj_tcd_precinct_t)))) {
+                opj_tcd_precinct_t *l_prc;
+                if (!l_band->precincts ||
+                        !(p_pi->precno < (l_band->precincts_data_size / sizeof(
+                                              opj_tcd_precinct_t)))) {
                     opj_event_msg(p_manager, EVT_ERROR, "Invalid precinct\n");
                     return OPJ_FALSE;
                 }
+                l_prc = &l_band->precincts[p_pi->precno];
 
 
                 opj_tgt_reset(l_prc->incltree);
@@ -1164,9 +1213,10 @@ static OPJ_BOOL opj_t2_read_packet_header(opj_t2_t* p_t2,
 
         /* EPH markers */
         if (p_tcp->csty & J2K_CP_CSTY_EPH) {
+            OPJ_UINT32 l_consumed = (OPJ_UINT32)(l_header_data - *l_header_data_start);
             /* EPH markers are required */
-            if ((*l_modified_length_ptr - (OPJ_UINT32)(l_header_data -
-                    *l_header_data_start)) < 2U) {
+            if (l_consumed > *l_modified_length_ptr ||
+                    (*l_modified_length_ptr - l_consumed) < 2U) {
                 opj_event_msg(p_manager, EVT_ERROR,
                               "Not enough space for required EPH marker\n");
                 return OPJ_FALSE;
@@ -1179,6 +1229,9 @@ static OPJ_BOOL opj_t2_read_packet_header(opj_t2_t* p_t2,
         }
 
         l_header_length = (OPJ_UINT32)(l_header_data - *l_header_data_start);
+        if (l_header_length > *l_modified_length_ptr) {
+            return OPJ_FALSE;
+        }
         *l_modified_length_ptr -= l_header_length;
         *l_header_data_start += l_header_length;
 
@@ -1197,13 +1250,26 @@ static OPJ_BOOL opj_t2_read_packet_header(opj_t2_t* p_t2,
 
     l_band = l_res->bands;
     for (bandno = 0; bandno < l_res->numbands; ++bandno, ++l_band) {
-        opj_tcd_precinct_t *l_prc = &(l_band->precincts[p_pi->precno]);
+        opj_tcd_precinct_t *l_prc;
 
         if (opj_tcd_is_band_empty(l_band)) {
             continue;
         }
 
+        if (!l_band->precincts ||
+                p_pi->precno >= (l_band->precincts_data_size / sizeof(opj_tcd_precinct_t))) {
+            opj_event_msg(p_manager, EVT_ERROR, "Invalid precinct\n");
+            opj_bio_destroy(l_bio);
+            return OPJ_FALSE;
+        }
+        l_prc = &(l_band->precincts[p_pi->precno]);
+
         l_nb_code_blocks = l_prc->cw * l_prc->ch;
+        if (l_nb_code_blocks > 0U && (!l_prc->incltree || !l_prc->imsbtree)) {
+            opj_event_msg(p_manager, EVT_ERROR, "Missing tag-tree for precinct\n");
+            opj_bio_destroy(l_bio);
+            return OPJ_FALSE;
+        }
         l_cblk = l_prc->cblks.dec;
         for (cblkno = 0; cblkno < l_nb_code_blocks; cblkno++) {
             OPJ_UINT32 l_included, l_increment, l_segno;
@@ -1232,6 +1298,12 @@ static OPJ_BOOL opj_t2_read_packet_header(opj_t2_t* p_t2,
 
                 while (!opj_tgt_decode(l_bio, l_prc->imsbtree, cblkno, (OPJ_INT32)i)) {
                     ++i;
+                    if (i > 128U) {
+                        opj_event_msg(p_manager, EVT_ERROR,
+                                      "Invalid zero-bitplane count in packet header\n");
+                        opj_bio_destroy(l_bio);
+                        return OPJ_FALSE;
+                    }
                 }
                 l_cblk->Mb = (OPJ_UINT32)l_band->numbps;
                 if ((OPJ_UINT32)l_band->numbps + 1 < i) {
@@ -1252,6 +1324,12 @@ static OPJ_BOOL opj_t2_read_packet_header(opj_t2_t* p_t2,
             l_increment = opj_t2_getcommacode(l_bio);
 
             /* length indicator increment */
+            if (l_increment > 32U || l_cblk->numlenbits > 32U - l_increment) {
+                opj_event_msg(p_manager, EVT_ERROR,
+                              "Invalid length indicator increment in packet header\n");
+                opj_bio_destroy(l_bio);
+                return OPJ_FALSE;
+            }
             l_cblk->numlenbits += l_increment;
             l_segno = 0;
 
@@ -1344,9 +1422,10 @@ static OPJ_BOOL opj_t2_read_packet_header(opj_t2_t* p_t2,
 
     /* EPH markers */
     if (p_tcp->csty & J2K_CP_CSTY_EPH) {
+        OPJ_UINT32 l_consumed = (OPJ_UINT32)(l_header_data - *l_header_data_start);
         /* EPH markers are required */
-        if ((*l_modified_length_ptr - (OPJ_UINT32)(l_header_data -
-                *l_header_data_start)) < 2U) {
+        if (l_consumed > *l_modified_length_ptr ||
+                (*l_modified_length_ptr - l_consumed) < 2U) {
             opj_event_msg(p_manager, EVT_ERROR,
                           "Not enough space for required EPH marker\n");
             return OPJ_FALSE;
@@ -1360,7 +1439,7 @@ static OPJ_BOOL opj_t2_read_packet_header(opj_t2_t* p_t2,
 
     l_header_length = (OPJ_UINT32)(l_header_data - *l_header_data_start);
     JAS_FPRINTF(stderr, "hdrlen=%d \n", l_header_length);
-    if (!l_header_length) {
+    if (!l_header_length || l_header_length > *l_modified_length_ptr) {
         return OPJ_FALSE;
     }
     JAS_FPRINTF(stderr, "packet body\n");

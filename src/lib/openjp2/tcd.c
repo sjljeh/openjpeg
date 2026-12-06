@@ -877,7 +877,7 @@ static INLINE OPJ_BOOL opj_tcd_init_tile(opj_tcd_t *p_tcd, OPJ_UINT32 p_tile_no,
         /*fprintf(stderr, "\tTile compo border = %d,%d,%d,%d\n", l_tilec->x0, l_tilec->y0,l_tilec->x1,l_tilec->y1);*/
 
         l_tilec->numresolutions = l_tccp->numresolutions;
-        if (l_tccp->numresolutions < l_cp->m_specific_param.m_dec.m_reduce) {
+        if (l_tccp->numresolutions <= l_cp->m_specific_param.m_dec.m_reduce) {
             l_tilec->minimum_num_resolutions = 1;
         } else {
             l_tilec->minimum_num_resolutions = l_tccp->numresolutions -
@@ -930,9 +930,6 @@ static INLINE OPJ_BOOL opj_tcd_init_tile(opj_tcd_t *p_tcd, OPJ_UINT32 p_tile_no,
                     l_tilec->resolutions, l_data_size);
             if (! new_resolutions) {
                 opj_event_msg(manager, EVT_ERROR, "Not enough memory for tile resolutions\n");
-                opj_free(l_tilec->resolutions);
-                l_tilec->resolutions = NULL;
-                l_tilec->resolutions_size = 0;
                 return OPJ_FALSE;
             }
             l_tilec->resolutions = new_resolutions;
@@ -1017,6 +1014,12 @@ static INLINE OPJ_BOOL opj_tcd_init_tile(opj_tcd_t *p_tcd, OPJ_UINT32 p_tile_no,
                 cbgheightexpn = l_pdy;
                 l_res->numbands = 1;
             } else {
+                if (l_pdx == 0 || l_pdy == 0) {
+                    opj_event_msg(manager, EVT_ERROR,
+                                  "Invalid precinct exponent (0) for resolution level %u\n",
+                                  resno);
+                    return OPJ_FALSE;
+                }
                 tlcbgxstart = opj_int_ceildivpow2(l_tl_prc_x_start, 1);
                 tlcbgystart = opj_int_ceildivpow2(l_tl_prc_y_start, 1);
                 /*brcbgxend = opj_int_ceildivpow2(l_br_prc_x_end, 1);*/
@@ -1107,9 +1110,6 @@ static INLINE OPJ_BOOL opj_tcd_init_tile(opj_tcd_t *p_tcd, OPJ_UINT32 p_tile_no,
                     if (! new_precincts) {
                         opj_event_msg(manager, EVT_ERROR,
                                       "Not enough memory to handle band precints\n");
-                        opj_free(l_band->precincts);
-                        l_band->precincts = NULL;
-                        l_band->precincts_data_size = 0;
                         return OPJ_FALSE;
                     }
                     l_band->precincts = new_precincts;
@@ -1152,11 +1152,21 @@ static INLINE OPJ_BOOL opj_tcd_init_tile(opj_tcd_t *p_tcd, OPJ_UINT32 p_tile_no,
                     brcblkyend = opj_int_ceildivpow2(l_current_precinct->y1,
                                                      (OPJ_INT32)cblkheightexpn) << cblkheightexpn;
                     /*fprintf(stderr, "\t brcblkyend =%d\n",brcblkyend );*/
-                    l_current_precinct->cw = (OPJ_UINT32)((brcblkxend - tlcblkxstart) >>
-                                                          cblkwidthexpn);
-                    l_current_precinct->ch = (OPJ_UINT32)((brcblkyend - tlcblkystart) >>
-                                                          cblkheightexpn);
+                    l_current_precinct->cw = (brcblkxend > tlcblkxstart) ?
+                                             (OPJ_UINT32)((brcblkxend - tlcblkxstart) >>
+                                                          cblkwidthexpn) : 0U;
+                    l_current_precinct->ch = (brcblkyend > tlcblkystart) ?
+                                             (OPJ_UINT32)((brcblkyend - tlcblkystart) >>
+                                                          cblkheightexpn) : 0U;
 
+                    /* Guard against cw*ch integer overflow before allocating code-block array */
+                    if (l_current_precinct->cw != 0U &&
+                            l_current_precinct->ch > ((OPJ_UINT32) - 1) / l_current_precinct->cw) {
+                        opj_event_msg(manager, EVT_ERROR,
+                                      "Code block count overflow for precinct %u (cw=%u, ch=%u)\n",
+                                      precno, l_current_precinct->cw, l_current_precinct->ch);
+                        return OPJ_FALSE;
+                    }
                     l_nb_code_blocks = l_current_precinct->cw * l_current_precinct->ch;
                     /*fprintf(stderr, "\t\t\t\t precinct_cw = %d x recinct_ch = %d\n",l_current_precinct->cw, l_current_precinct->ch);      */
                     if ((((OPJ_UINT32) - 1) / (OPJ_UINT32)sizeof_block) <
@@ -1181,9 +1191,6 @@ static INLINE OPJ_BOOL opj_tcd_init_tile(opj_tcd_t *p_tcd, OPJ_UINT32 p_tile_no,
                         void *new_blocks = opj_realloc(l_current_precinct->cblks.blocks,
                                                        l_nb_code_blocks_size);
                         if (! new_blocks) {
-                            opj_free(l_current_precinct->cblks.blocks);
-                            l_current_precinct->cblks.blocks = NULL;
-                            l_current_precinct->block_size = 0;
                             opj_event_msg(manager, EVT_ERROR,
                                           "Not enough memory for current precinct codeblock element\n");
                             return OPJ_FALSE;
@@ -1213,6 +1220,13 @@ static INLINE OPJ_BOOL opj_tcd_init_tile(opj_tcd_t *p_tcd, OPJ_UINT32 p_tile_no,
                     } else {
                         l_current_precinct->imsbtree = opj_tgt_init(l_current_precinct->imsbtree,
                                                        l_current_precinct->cw, l_current_precinct->ch, manager);
+                    }
+
+                    if (l_nb_code_blocks > 0U &&
+                            (!l_current_precinct->incltree || !l_current_precinct->imsbtree)) {
+                        opj_event_msg(manager, EVT_ERROR,
+                                      "Cannot allocate tag-tree for precinct %u\n", precno);
+                        return OPJ_FALSE;
                     }
 
                     for (cblkno = 0; cblkno < l_nb_code_blocks; ++cblkno) {
@@ -1308,19 +1322,23 @@ static OPJ_BOOL opj_tcd_code_block_enc_allocate_data(opj_tcd_cblk_enc_t *
         p_code_block)
 {
     OPJ_UINT32 l_data_size;
+    OPJ_UINT32 l_w, l_h, l_area;
+    /* Reserve generous per-pass termination headroom (up to 100 passes * 6+ bytes)
+     * so 16-bit and higher bit-depth TERMALL encoding cannot overflow (issue #1648). */
+    const OPJ_UINT32 l_termall_overhead = 1024U;
 
-    /* +1 is needed for https://github.com/uclouvain/openjpeg/issues/835 */
-    /* and actually +2 required for https://github.com/uclouvain/openjpeg/issues/982 */
-    /* and +7 for https://github.com/uclouvain/openjpeg/issues/1283 (-M 3) */
-    /* and +26 for https://github.com/uclouvain/openjpeg/issues/1283 (-M 7) */
-    /* and +28 for https://github.com/uclouvain/openjpeg/issues/1283 (-M 44) */
-    /* and +33 for https://github.com/uclouvain/openjpeg/issues/1283 (-M 4) */
-    /* and +63 for https://github.com/uclouvain/openjpeg/issues/1283 (-M 4 -IMF 2K) */
-    /* and +74 for https://github.com/uclouvain/openjpeg/issues/1283 (-M 4 -n 8 -s 7,7 -I) */
-    /* TODO: is there a theoretical upper-bound for the compressed code */
-    /* block size ? */
-    l_data_size = 74 + (OPJ_UINT32)((p_code_block->x1 - p_code_block->x0) *
-                                    (p_code_block->y1 - p_code_block->y0) * (OPJ_INT32)sizeof(OPJ_UINT32));
+    if (p_code_block->x1 < p_code_block->x0 ||
+            p_code_block->y1 < p_code_block->y0) {
+        return OPJ_FALSE;
+    }
+    l_w = (OPJ_UINT32)(p_code_block->x1 - p_code_block->x0);
+    l_h = (OPJ_UINT32)(p_code_block->y1 - p_code_block->y0);
+    if (l_h > 0U && l_w > (UINT_MAX - l_termall_overhead - 1U) /
+            (OPJ_UINT32)sizeof(OPJ_UINT32) / l_h) {
+        return OPJ_FALSE;
+    }
+    l_area = l_w * l_h;
+    l_data_size = l_termall_overhead + l_area * (OPJ_UINT32)sizeof(OPJ_UINT32);
 
     if (l_data_size > p_code_block->data_size) {
         if (p_code_block->data) {
@@ -1418,6 +1436,11 @@ OPJ_UINT32 opj_tcd_get_decoded_tile_size(opj_tcd_t *p_tcd,
             l_size_comp = 4;
         }
 
+        if (l_tile_comp->minimum_num_resolutions == 0 ||
+                l_tile_comp->minimum_num_resolutions > l_tile_comp->numresolutions ||
+                !l_tile_comp->resolutions) {
+            return UINT_MAX;
+        }
         l_res = l_tile_comp->resolutions + l_tile_comp->minimum_num_resolutions - 1;
         if (take_into_account_partial_decoding && !p_tcd->whole_tile_decoding) {
             w = l_res->win_x1 - l_res->win_x0;
@@ -1426,7 +1449,7 @@ OPJ_UINT32 opj_tcd_get_decoded_tile_size(opj_tcd_t *p_tcd,
             w = (OPJ_UINT32)(l_res->x1 - l_res->x0);
             h = (OPJ_UINT32)(l_res->y1 - l_res->y0);
         }
-        if (h > 0 && UINT_MAX / w < h) {
+        if (w > 0 && h > 0 && UINT_MAX / w < h) {
             return UINT_MAX;
         }
         l_temp = w * h;
@@ -1597,17 +1620,28 @@ OPJ_BOOL opj_tcd_decode_tile(opj_tcd_t *p_tcd,
     if (p_tcd->whole_tile_decoding) {
         for (compno = 0; compno < p_tcd->image->numcomps; compno++) {
             opj_tcd_tilecomp_t* tilec = &(p_tcd->tcd_image->tiles->comps[compno]);
-            opj_tcd_resolution_t *l_res = &
-                                          (tilec->resolutions[tilec->minimum_num_resolutions - 1]);
+            opj_tcd_resolution_t *l_res;
             OPJ_SIZE_T l_data_size;
-
-            /* compute l_data_size with overflow check */
-            OPJ_SIZE_T res_w = (OPJ_SIZE_T)(l_res->x1 - l_res->x0);
-            OPJ_SIZE_T res_h = (OPJ_SIZE_T)(l_res->y1 - l_res->y0);
+            OPJ_SIZE_T res_w;
+            OPJ_SIZE_T res_h;
 
             if (p_tcd->used_component != NULL && !p_tcd->used_component[compno]) {
                 continue;
             }
+
+            if (tilec->minimum_num_resolutions == 0 ||
+                    tilec->minimum_num_resolutions > tilec->numresolutions ||
+                    !tilec->resolutions) {
+                opj_event_msg(p_manager, EVT_ERROR,
+                              "Invalid decoded resolution state\n");
+                return OPJ_FALSE;
+            }
+
+            l_res = &(tilec->resolutions[tilec->minimum_num_resolutions - 1]);
+
+            /* compute l_data_size with overflow check */
+            res_w = (OPJ_SIZE_T)(l_res->x1 - l_res->x0);
+            res_h = (OPJ_SIZE_T)(l_res->y1 - l_res->y0);
 
             /* issue 733, l_data_size == 0U, probably something wrong should be checked before getting here */
             if (res_h > 0 && res_w > SIZE_MAX / res_h) {
@@ -2307,24 +2341,32 @@ static OPJ_BOOL opj_tcd_dc_level_shift_decode(opj_tcd_t *p_tcd)
                    l_width + l_stride <= l_tile_comp->data_size / l_height); /*MUPDF*/
         }
 
-        if (l_img_comp->sgnd) {
-            l_min = -(1 << (l_img_comp->prec - 1));
-            l_max = (1 << (l_img_comp->prec - 1)) - 1;
-        } else {
-            l_min = 0;
-            l_max = (OPJ_INT32)((1U << l_img_comp->prec) - 1);
+        if (l_img_comp->prec == 0) {
+            continue;
         }
 
-        if (l_width == 0 || l_height == 0) {
+        if (l_img_comp->sgnd) {
+            l_min = (l_img_comp->prec >= 32) ? INT_MIN :
+                    -(OPJ_INT32)(1U << (l_img_comp->prec - 1));
+            l_max = (l_img_comp->prec >= 32) ? INT_MAX :
+                    (OPJ_INT32)((1U << (l_img_comp->prec - 1)) - 1U);
+        } else {
+            l_min = 0;
+            l_max = (l_img_comp->prec >= 31) ? INT_MAX :
+                    (OPJ_INT32)((1U << l_img_comp->prec) - 1U);
+        }
+
+        if (l_width == 0 || l_height == 0 || l_current_ptr == NULL) {
             continue;
         }
 
         if (l_tccp->qmfbid == 1) {
             for (j = 0; j < l_height; ++j) {
                 for (i = 0; i < l_width; ++i) {
-                    /* TODO: do addition on int64 ? */
-                    *l_current_ptr = opj_int_clamp(*l_current_ptr + l_tccp->m_dc_level_shift, l_min,
-                                                   l_max);
+                    /* Do addition on int64 to avoid signed overflow UB */
+                    *l_current_ptr = (OPJ_INT32)opj_int64_clamp(
+                                         (OPJ_INT64) * l_current_ptr + l_tccp->m_dc_level_shift,
+                                         l_min, l_max);
                     ++l_current_ptr;
                 }
                 l_current_ptr += l_stride;
@@ -2333,9 +2375,13 @@ static OPJ_BOOL opj_tcd_dc_level_shift_decode(opj_tcd_t *p_tcd)
             for (j = 0; j < l_height; ++j) {
                 for (i = 0; i < l_width; ++i) {
                     OPJ_FLOAT32 l_value = *((OPJ_FLOAT32 *) l_current_ptr);
-                    if (l_value > (OPJ_FLOAT32)INT_MAX) {
+                    if (l_value != l_value) {
+                        /* NaN */
+                        *l_current_ptr = (OPJ_INT32)opj_int64_clamp(
+                                             l_tccp->m_dc_level_shift, l_min, l_max);
+                    } else if (l_value >= (OPJ_FLOAT32)INT_MAX) {
                         *l_current_ptr = l_max;
-                    } else if (l_value < INT_MIN) {
+                    } else if (l_value <= (OPJ_FLOAT32)INT_MIN) {
                         *l_current_ptr = l_min;
                     } else {
                         /* Do addition on int64 to avoid overflows */
