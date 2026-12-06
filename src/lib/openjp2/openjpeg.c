@@ -945,9 +945,34 @@ OPJ_BOOL OPJ_CALLCONV opj_set_MCT(opj_cparameters_t *parameters,
                                   OPJ_FLOAT32 * pEncodingMatrix,
                                   OPJ_INT32 * p_dc_shift, OPJ_UINT32 pNbComp)
 {
-    OPJ_UINT32 l_matrix_size = pNbComp * pNbComp * (OPJ_UINT32)sizeof(OPJ_FLOAT32);
-    OPJ_UINT32 l_dc_shift_size = pNbComp * (OPJ_UINT32)sizeof(OPJ_INT32);
-    OPJ_UINT32 l_mct_total_size = l_matrix_size + l_dc_shift_size;
+    OPJ_SIZE_T l_matrix_size;
+    OPJ_SIZE_T l_dc_shift_size;
+    OPJ_SIZE_T l_mct_total_size;
+
+    if (!parameters || !pEncodingMatrix || !p_dc_shift || pNbComp == 0) {
+        return OPJ_FALSE;
+    }
+
+    if (pNbComp > SIZE_MAX / pNbComp ||
+            (OPJ_SIZE_T)pNbComp * pNbComp > SIZE_MAX / sizeof(OPJ_FLOAT32)) {
+        return OPJ_FALSE;
+    }
+    l_matrix_size = (OPJ_SIZE_T)pNbComp * pNbComp * sizeof(OPJ_FLOAT32);
+
+    if (pNbComp > SIZE_MAX / sizeof(OPJ_INT32)) {
+        return OPJ_FALSE;
+    }
+    l_dc_shift_size = (OPJ_SIZE_T)pNbComp * sizeof(OPJ_INT32);
+
+    if (l_matrix_size > SIZE_MAX - l_dc_shift_size) {
+        return OPJ_FALSE;
+    }
+    l_mct_total_size = l_matrix_size + l_dc_shift_size;
+
+    if (parameters->mct_data) {
+        opj_free(parameters->mct_data);
+        parameters->mct_data = NULL;
+    }
 
     /* add MCT capability */
     if (OPJ_IS_PART2(parameters->rsiz)) {
@@ -965,7 +990,7 @@ OPJ_BOOL OPJ_CALLCONV opj_set_MCT(opj_cparameters_t *parameters,
     }
 
     memcpy(parameters->mct_data, pEncodingMatrix, l_matrix_size);
-    memcpy(((OPJ_BYTE *) parameters->mct_data) +  l_matrix_size, p_dc_shift,
+    memcpy(((OPJ_BYTE *) parameters->mct_data) + l_matrix_size, p_dc_shift,
            l_dc_shift_size);
 
     return OPJ_TRUE;
@@ -1045,7 +1070,7 @@ opj_codestream_info_v2_t* OPJ_CALLCONV opj_get_cstr_info(opj_codec_t *p_codec)
 
 void OPJ_CALLCONV opj_destroy_cstr_info(opj_codestream_info_v2_t **cstr_info)
 {
-    if (cstr_info) {
+    if (cstr_info && *cstr_info) {
 
         if ((*cstr_info)->m_default_tile_info.tccp_info) {
             opj_free((*cstr_info)->m_default_tile_info.tccp_info);
@@ -1073,7 +1098,7 @@ opj_codestream_index_t * OPJ_CALLCONV opj_get_cstr_index(opj_codec_t *p_codec)
 
 void OPJ_CALLCONV opj_destroy_cstr_index(opj_codestream_index_t **p_cstr_index)
 {
-    if (*p_cstr_index) {
+    if (p_cstr_index && *p_cstr_index) {
         j2k_destroy_cstr_index(*p_cstr_index);
         (*p_cstr_index) = NULL;
     }

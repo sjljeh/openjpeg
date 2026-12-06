@@ -58,18 +58,24 @@ opj_sparse_array_int32_t* opj_sparse_array_int32_create(OPJ_UINT32 width,
 
     sa = (opj_sparse_array_int32_t*) opj_calloc(1,
             sizeof(opj_sparse_array_int32_t));
+    if (sa == NULL) {
+        return NULL;
+    }
     sa->width = width;
     sa->height = height;
     sa->block_width = block_width;
     sa->block_height = block_height;
     sa->block_count_hor = opj_uint_ceildiv(width, block_width);
     sa->block_count_ver = opj_uint_ceildiv(height, block_height);
-    if (sa->block_count_hor > ((OPJ_UINT32)~0U) / sa->block_count_ver) {
+    if (sa->block_count_hor > ((OPJ_UINT32)~0U) / sa->block_count_ver ||
+            (OPJ_SIZE_T)sa->block_count_hor * sa->block_count_ver >
+            SIZE_MAX / sizeof(OPJ_INT32*)) {
         opj_free(sa);
         return NULL;
     }
-    sa->data_blocks = (OPJ_INT32**) opj_calloc(sizeof(OPJ_INT32*),
-                      (size_t) sa->block_count_hor * sa->block_count_ver);
+    sa->data_blocks = (OPJ_INT32**) opj_calloc(
+                          (size_t) sa->block_count_hor * sa->block_count_ver,
+                          sizeof(OPJ_INT32*));
     if (sa->data_blocks == NULL) {
         opj_free(sa);
         return NULL;
@@ -81,13 +87,15 @@ opj_sparse_array_int32_t* opj_sparse_array_int32_create(OPJ_UINT32 width,
 void opj_sparse_array_int32_free(opj_sparse_array_int32_t* sa)
 {
     if (sa) {
-        OPJ_UINT32 i;
-        for (i = 0; i < sa->block_count_hor * sa->block_count_ver; i++) {
-            if (sa->data_blocks[i]) {
-                opj_free(sa->data_blocks[i]);
+        if (sa->data_blocks) {
+            OPJ_UINT32 i;
+            for (i = 0; i < sa->block_count_hor * sa->block_count_ver; i++) {
+                if (sa->data_blocks[i]) {
+                    opj_free(sa->data_blocks[i]);
+                }
             }
+            opj_free(sa->data_blocks);
         }
-        opj_free(sa->data_blocks);
         opj_free(sa);
     }
 }
@@ -98,6 +106,9 @@ OPJ_BOOL opj_sparse_array_is_region_valid(const opj_sparse_array_int32_t* sa,
         OPJ_UINT32 x1,
         OPJ_UINT32 y1)
 {
+    if (!sa) {
+        return OPJ_FALSE;
+    }
     return !(x0 >= sa->width || x1 <= x0 || x1 > sa->width ||
              y0 >= sa->height || y1 <= y0 || y1 > sa->height);
 }
@@ -144,18 +155,18 @@ static OPJ_BOOL opj_sparse_array_int32_read_or_write(
                 if (src_block == NULL) {
                     if (buf_col_stride == 1) {
                         OPJ_INT32* dest_ptr = buf + (y - y0) * (OPJ_SIZE_T)buf_line_stride +
-                                              (x - x0) * buf_col_stride;
+                                              (OPJ_SIZE_T)(x - x0) * buf_col_stride;
                         for (j = 0; j < y_incr; j++) {
                             memset(dest_ptr, 0, sizeof(OPJ_INT32) * x_incr);
                             dest_ptr += buf_line_stride;
                         }
                     } else {
                         OPJ_INT32* dest_ptr = buf + (y - y0) * (OPJ_SIZE_T)buf_line_stride +
-                                              (x - x0) * buf_col_stride;
+                                              (OPJ_SIZE_T)(x - x0) * buf_col_stride;
                         for (j = 0; j < y_incr; j++) {
                             OPJ_UINT32 k;
                             for (k = 0; k < x_incr; k++) {
-                                dest_ptr[k * buf_col_stride] = 0;
+                                dest_ptr[(OPJ_SIZE_T)k * buf_col_stride] = 0;
                             }
                             dest_ptr += buf_line_stride;
                         }
@@ -166,7 +177,7 @@ static OPJ_BOOL opj_sparse_array_int32_read_or_write(
                     if (buf_col_stride == 1) {
                         OPJ_INT32* OPJ_RESTRICT dest_ptr = buf + (y - y0) * (OPJ_SIZE_T)buf_line_stride
                                                            +
-                                                           (x - x0) * buf_col_stride;
+                                                           (OPJ_SIZE_T)(x - x0) * buf_col_stride;
                         if (x_incr == 4) {
                             /* Same code as general branch, but the compiler */
                             /* can have an efficient memcpy() */
@@ -186,7 +197,7 @@ static OPJ_BOOL opj_sparse_array_int32_read_or_write(
                     } else {
                         OPJ_INT32* OPJ_RESTRICT dest_ptr = buf + (y - y0) * (OPJ_SIZE_T)buf_line_stride
                                                            +
-                                                           (x - x0) * buf_col_stride;
+                                                           (OPJ_SIZE_T)(x - x0) * buf_col_stride;
                         if (x_incr == 1) {
                             for (j = 0; j < y_incr; j++) {
                                 *dest_ptr = *src_ptr;
@@ -246,7 +257,8 @@ static OPJ_BOOL opj_sparse_array_int32_read_or_write(
                     OPJ_INT32* OPJ_RESTRICT dest_ptr = src_block + block_y_offset *
                                                        (OPJ_SIZE_T)block_width + block_x_offset;
                     const OPJ_INT32* OPJ_RESTRICT src_ptr = buf + (y - y0) *
-                                                            (OPJ_SIZE_T)buf_line_stride + (x - x0) * buf_col_stride;
+                                                            (OPJ_SIZE_T)buf_line_stride +
+                                                            (OPJ_SIZE_T)(x - x0) * buf_col_stride;
                     if (x_incr == 4) {
                         /* Same code as general branch, but the compiler */
                         /* can have an efficient memcpy() */
@@ -267,7 +279,8 @@ static OPJ_BOOL opj_sparse_array_int32_read_or_write(
                     OPJ_INT32* OPJ_RESTRICT dest_ptr = src_block + block_y_offset *
                                                        (OPJ_SIZE_T)block_width + block_x_offset;
                     const OPJ_INT32* OPJ_RESTRICT src_ptr = buf + (y - y0) *
-                                                            (OPJ_SIZE_T)buf_line_stride + (x - x0) * buf_col_stride;
+                                                            (OPJ_SIZE_T)buf_line_stride +
+                                                            (OPJ_SIZE_T)(x - x0) * buf_col_stride;
                     if (x_incr == 1) {
                         for (j = 0; j < y_incr; j++) {
                             *dest_ptr = *src_ptr;

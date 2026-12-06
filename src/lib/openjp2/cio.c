@@ -159,6 +159,10 @@ opj_stream_t* OPJ_CALLCONV opj_stream_create(OPJ_SIZE_T p_buffer_size,
         OPJ_BOOL l_is_input)
 {
     opj_stream_private_t * l_stream = 00;
+    if (p_buffer_size == 0) {
+        return 00;
+    }
+
     l_stream = (opj_stream_private_t*) opj_calloc(1, sizeof(opj_stream_private_t));
     if (! l_stream) {
         return 00;
@@ -324,8 +328,10 @@ OPJ_SIZE_T opj_stream_read_data(opj_stream_private_t * p_stream,
             p_stream->m_bytes_in_buffer = p_stream->m_read_fn(p_stream->m_stored_data,
                                           p_stream->m_buffer_size, p_stream->m_user_data);
 
-            if (p_stream->m_bytes_in_buffer == (OPJ_SIZE_T) - 1) {
-                /* end of stream */
+            if (p_stream->m_bytes_in_buffer == (OPJ_SIZE_T) - 1 ||
+                    p_stream->m_bytes_in_buffer == 0 ||
+                    p_stream->m_bytes_in_buffer > p_stream->m_buffer_size) {
+                /* end of stream or invalid read callback result */
                 opj_event_msg(p_event_mgr, EVT_INFO, "Stream reached its end !\n");
 
                 p_stream->m_bytes_in_buffer = 0;
@@ -354,8 +360,10 @@ OPJ_SIZE_T opj_stream_read_data(opj_stream_private_t * p_stream,
             p_stream->m_bytes_in_buffer = p_stream->m_read_fn(p_buffer, p_size,
                                           p_stream->m_user_data);
 
-            if (p_stream->m_bytes_in_buffer == (OPJ_SIZE_T) - 1) {
-                /*  end of stream */
+            if (p_stream->m_bytes_in_buffer == (OPJ_SIZE_T) - 1 ||
+                    p_stream->m_bytes_in_buffer == 0 ||
+                    p_stream->m_bytes_in_buffer > p_size) {
+                /* end of stream or invalid read callback result */
                 opj_event_msg(p_event_mgr, EVT_INFO, "Stream reached its end !\n");
 
                 p_stream->m_bytes_in_buffer = 0;
@@ -444,7 +452,9 @@ OPJ_BOOL opj_stream_flush(opj_stream_private_t * p_stream,
                                    p_stream->m_bytes_in_buffer,
                                    p_stream->m_user_data);
 
-        if (l_current_write_nb_bytes == (OPJ_SIZE_T) - 1) {
+        if (l_current_write_nb_bytes == (OPJ_SIZE_T) - 1 ||
+                l_current_write_nb_bytes == 0 ||
+                l_current_write_nb_bytes > p_stream->m_bytes_in_buffer) {
             p_stream->m_status |= OPJ_STREAM_STATUS_ERROR;
             opj_event_msg(p_event_mgr, EVT_INFO, "Error on writing stream!\n");
 
@@ -467,6 +477,9 @@ OPJ_OFF_T opj_stream_read_skip(opj_stream_private_t * p_stream,
     OPJ_OFF_T l_current_skip_nb_bytes = 0;
 
     assert(p_size >= 0);
+    if (p_size < 0) {
+        return (OPJ_OFF_T) - 1;
+    }
 
     if (p_stream->m_bytes_in_buffer >= (OPJ_SIZE_T)p_size) {
         p_stream->m_current_data += p_size;
@@ -500,13 +513,22 @@ OPJ_OFF_T opj_stream_read_skip(opj_stream_private_t * p_stream,
         /* check that, but we must be careful not to advance m_byte_offset */
         /* beyond m_user_data_length, otherwise */
         /* opj_stream_get_number_byte_left() will assert. */
-        if ((OPJ_UINT64)(p_stream->m_byte_offset + l_skip_nb_bytes + p_size) >
-                p_stream->m_user_data_length) {
+        if (p_stream->m_byte_offset < 0 ||
+                (OPJ_UINT64)p_stream->m_byte_offset > p_stream->m_user_data_length ||
+                (OPJ_UINT64)l_skip_nb_bytes > p_stream->m_user_data_length -
+                (OPJ_UINT64)p_stream->m_byte_offset ||
+                (OPJ_UINT64)p_size > p_stream->m_user_data_length -
+                (OPJ_UINT64)p_stream->m_byte_offset - (OPJ_UINT64)l_skip_nb_bytes) {
             opj_event_msg(p_event_mgr, EVT_INFO, "Stream reached its end !\n");
 
             p_stream->m_byte_offset += l_skip_nb_bytes;
-            l_skip_nb_bytes = (OPJ_OFF_T)(p_stream->m_user_data_length -
-                                          (OPJ_UINT64)p_stream->m_byte_offset);
+            if (p_stream->m_byte_offset >= 0 &&
+                    p_stream->m_user_data_length >= (OPJ_UINT64)p_stream->m_byte_offset) {
+                l_skip_nb_bytes = (OPJ_OFF_T)(p_stream->m_user_data_length -
+                                              (OPJ_UINT64)p_stream->m_byte_offset);
+            } else {
+                l_skip_nb_bytes = 0;
+            }
 
             opj_stream_read_seek(p_stream, (OPJ_OFF_T)p_stream->m_user_data_length,
                                  p_event_mgr);
@@ -518,7 +540,7 @@ OPJ_OFF_T opj_stream_read_skip(opj_stream_private_t * p_stream,
 
         /* we should do an actual skip on the media */
         l_current_skip_nb_bytes = p_stream->m_skip_fn(p_size, p_stream->m_user_data);
-        if (l_current_skip_nb_bytes == (OPJ_OFF_T) - 1) {
+        if (l_current_skip_nb_bytes <= 0 || l_current_skip_nb_bytes > p_size) {
             opj_event_msg(p_event_mgr, EVT_INFO, "Stream reached its end !\n");
 
             p_stream->m_status |= OPJ_STREAM_STATUS_END;
@@ -559,7 +581,7 @@ OPJ_OFF_T opj_stream_write_skip(opj_stream_private_t * p_stream,
         /* we should do an actual skip on the media */
         l_current_skip_nb_bytes = p_stream->m_skip_fn(p_size, p_stream->m_user_data);
 
-        if (l_current_skip_nb_bytes == (OPJ_OFF_T) - 1) {
+        if (l_current_skip_nb_bytes <= 0 || l_current_skip_nb_bytes > p_size) {
             opj_event_msg(p_event_mgr, EVT_INFO, "Stream error!\n");
 
             p_stream->m_status |= OPJ_STREAM_STATUS_ERROR;
@@ -585,9 +607,12 @@ OPJ_OFF_T opj_stream_get_number_byte_left(const opj_stream_private_t * p_stream)
 {
     assert(p_stream->m_byte_offset >= 0);
     assert(p_stream->m_user_data_length >= (OPJ_UINT64)p_stream->m_byte_offset);
-    return p_stream->m_user_data_length ?
-           (OPJ_OFF_T)(p_stream->m_user_data_length) - p_stream->m_byte_offset :
-           0;
+    if (p_stream->m_byte_offset < 0 ||
+            (OPJ_UINT64)p_stream->m_byte_offset >= p_stream->m_user_data_length) {
+        return 0;
+    }
+    return (OPJ_OFF_T)(p_stream->m_user_data_length -
+                       (OPJ_UINT64)p_stream->m_byte_offset);
 }
 
 OPJ_OFF_T opj_stream_skip(opj_stream_private_t * p_stream, OPJ_OFF_T p_size,
@@ -642,6 +667,9 @@ OPJ_BOOL opj_stream_seek(opj_stream_private_t * p_stream, OPJ_OFF_T p_size,
                          struct opj_event_mgr * p_event_mgr)
 {
     assert(p_size >= 0);
+    if (p_size < 0) {
+        return OPJ_FALSE;
+    }
     return p_stream->m_opj_seek(p_stream, p_size, p_event_mgr);
 }
 

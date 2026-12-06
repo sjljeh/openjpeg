@@ -112,7 +112,7 @@ static OPJ_UINT32 opj_bio_getbit(opj_bio_t *bio)
 
 opj_bio_t* opj_bio_create(void)
 {
-    opj_bio_t *bio = (opj_bio_t*)opj_malloc(sizeof(opj_bio_t));
+    opj_bio_t *bio = (opj_bio_t*)opj_calloc(1, sizeof(opj_bio_t));
     return bio;
 }
 
@@ -161,6 +161,9 @@ void opj_bio_write(opj_bio_t *bio, OPJ_UINT32 v, OPJ_UINT32 n)
     OPJ_INT32 i;
 
     assert((n > 0U) && (n <= 32U));
+    if (n == 0U || n > 32U) {
+        return;
+    }
     for (i = (OPJ_INT32)n - 1; i >= 0; i--) {
         opj_bio_putbit(bio, (v >> i) & 1);
     }
@@ -168,7 +171,7 @@ void opj_bio_write(opj_bio_t *bio, OPJ_UINT32 v, OPJ_UINT32 n)
 
 OPJ_UINT32 opj_bio_read(opj_bio_t *bio, OPJ_UINT32 n)
 {
-    OPJ_INT32 i;
+    OPJ_UINT32 i;
     OPJ_UINT32 v;
 
     assert((n > 0U) /* && (n <= 32U)*/);
@@ -179,9 +182,9 @@ OPJ_UINT32 opj_bio_read(opj_bio_t *bio, OPJ_UINT32 n)
     assert(n <= 32U);
 #endif
     v = 0U;
-    for (i = (OPJ_INT32)n - 1; i >= 0; i--) {
-        v |= opj_bio_getbit(bio) <<
-             i; /* can't overflow, opj_bio_getbit returns 0 or 1 */
+    for (i = 0U; i < n; i++) {
+        /* Shift left by 1 avoids undefined behavior for n > 32 on corrupted streams */
+        v = (v << 1) | opj_bio_getbit(bio);
     }
     return v;
 }

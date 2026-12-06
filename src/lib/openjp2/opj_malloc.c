@@ -201,6 +201,9 @@ void * opj_calloc(size_t num, size_t size)
         /* prevent implementation defined behavior of realloc */
         return NULL;
     }
+    if (num > SIZE_MAX / size) {
+        return NULL;
+    }
     return calloc(num, size);
 }
 

@@ -43,18 +43,24 @@ opj_image_t* OPJ_CALLCONV opj_image_create(OPJ_UINT32 numcmpts,
     OPJ_UINT32 compno;
     opj_image_t *image = NULL;
 
+    if (numcmpts > 0 && !cmptparms) {
+        return NULL;
+    }
+
     image = (opj_image_t*) opj_calloc(1, sizeof(opj_image_t));
     if (image) {
         image->color_space = clrspc;
         image->numcomps = numcmpts;
         /* allocate memory for the per-component information */
-        image->comps = (opj_image_comp_t*)opj_calloc(image->numcomps,
-                       sizeof(opj_image_comp_t));
-        if (!image->comps) {
-            /* TODO replace with event manager, breaks API */
-            /* fprintf(stderr,"Unable to allocate memory for image.\n"); */
-            opj_image_destroy(image);
-            return NULL;
+        if (image->numcomps > 0) {
+            image->comps = (opj_image_comp_t*)opj_calloc(image->numcomps,
+                           sizeof(opj_image_comp_t));
+            if (!image->comps) {
+                /* TODO replace with event manager, breaks API */
+                /* fprintf(stderr,"Unable to allocate memory for image.\n"); */
+                opj_image_destroy(image);
+                return NULL;
+            }
         }
         /* create the individual image components */
         for (compno = 0; compno < numcmpts; compno++) {
@@ -138,12 +144,20 @@ void opj_image_comp_header_update(opj_image_t * p_image_header,
 
     l_img_comp = p_image_header->comps;
     for (i = 0; i < p_image_header->numcomps; ++i) {
+        if (l_img_comp->dx == 0 || l_img_comp->dy == 0) {
+            l_img_comp->w = 0;
+            l_img_comp->h = 0;
+            ++l_img_comp;
+            continue;
+        }
         l_comp_x0 = opj_uint_ceildiv(l_x0, l_img_comp->dx);
         l_comp_y0 = opj_uint_ceildiv(l_y0, l_img_comp->dy);
         l_comp_x1 = opj_uint_ceildiv(l_x1, l_img_comp->dx);
         l_comp_y1 = opj_uint_ceildiv(l_y1, l_img_comp->dy);
-        l_width   = opj_uint_ceildivpow2(l_comp_x1 - l_comp_x0, l_img_comp->factor);
-        l_height  = opj_uint_ceildivpow2(l_comp_y1 - l_comp_y0, l_img_comp->factor);
+        l_width   = (l_comp_x1 >= l_comp_x0) ?
+                    opj_uint_ceildivpow2(l_comp_x1 - l_comp_x0, l_img_comp->factor) : 0;
+        l_height  = (l_comp_y1 >= l_comp_y0) ?
+                    opj_uint_ceildivpow2(l_comp_y1 - l_comp_y0, l_img_comp->factor) : 0;
         l_img_comp->w = l_width;
         l_img_comp->h = l_height;
         l_img_comp->x0 = l_comp_x0;
@@ -161,8 +175,8 @@ void opj_image_comp_header_update(opj_image_t * p_image_header,
  * @param   p_image_dest    the dest image
  *
  */
-void opj_copy_image_header(const opj_image_t* p_image_src,
-                           opj_image_t* p_image_dest)
+OPJ_BOOL opj_copy_image_header(const opj_image_t* p_image_src,
+                               opj_image_t* p_image_dest)
 {
     OPJ_UINT32 compno;
 
@@ -186,42 +200,58 @@ void opj_copy_image_header(const opj_image_t* p_image_src,
         p_image_dest->comps = NULL;
     }
 
-    p_image_dest->numcomps = p_image_src->numcomps;
-
-    p_image_dest->comps = (opj_image_comp_t*) opj_malloc(p_image_dest->numcomps *
-                          sizeof(opj_image_comp_t));
-    if (!p_image_dest->comps) {
-        p_image_dest->comps = NULL;
-        p_image_dest->numcomps = 0;
-        return;
+    if (p_image_dest->icc_profile_buf) {
+        opj_free(p_image_dest->icc_profile_buf);
+        p_image_dest->icc_profile_buf = NULL;
+        p_image_dest->icc_profile_len = 0;
     }
 
-    for (compno = 0; compno < p_image_dest->numcomps; compno++) {
-        memcpy(&(p_image_dest->comps[compno]),
-               &(p_image_src->comps[compno]),
-               sizeof(opj_image_comp_t));
-        p_image_dest->comps[compno].data = NULL;
+    p_image_dest->numcomps = p_image_src->numcomps;
+
+    if (p_image_dest->numcomps > 0) {
+        if (!p_image_src->comps ||
+                (OPJ_SIZE_T)p_image_dest->numcomps > SIZE_MAX / sizeof(opj_image_comp_t)) {
+            p_image_dest->comps = NULL;
+            p_image_dest->numcomps = 0;
+            return OPJ_FALSE;
+        }
+        p_image_dest->comps = (opj_image_comp_t*) opj_malloc(
+                                  (OPJ_SIZE_T)p_image_dest->numcomps *
+                                  sizeof(opj_image_comp_t));
+        if (!p_image_dest->comps) {
+            p_image_dest->comps = NULL;
+            p_image_dest->numcomps = 0;
+            return OPJ_FALSE;
+        }
+
+        for (compno = 0; compno < p_image_dest->numcomps; compno++) {
+            memcpy(&(p_image_dest->comps[compno]),
+                   &(p_image_src->comps[compno]),
+                   sizeof(opj_image_comp_t));
+            p_image_dest->comps[compno].data = NULL;
+        }
     }
 
     p_image_dest->color_space = p_image_src->color_space;
     p_image_dest->icc_profile_len = p_image_src->icc_profile_len;
 
-    if (p_image_dest->icc_profile_len) {
+    if (p_image_dest->icc_profile_len && p_image_src->icc_profile_buf) {
         p_image_dest->icc_profile_buf = (OPJ_BYTE*)opj_malloc(
                                             p_image_dest->icc_profile_len);
         if (!p_image_dest->icc_profile_buf) {
             p_image_dest->icc_profile_buf = NULL;
             p_image_dest->icc_profile_len = 0;
-            return;
+            return OPJ_FALSE;
         }
         memcpy(p_image_dest->icc_profile_buf,
                p_image_src->icc_profile_buf,
                p_image_src->icc_profile_len);
     } else {
         p_image_dest->icc_profile_buf = NULL;
+        p_image_dest->icc_profile_len = 0;
     }
 
-    return;
+    return OPJ_TRUE;
 }
 
 opj_image_t* OPJ_CALLCONV opj_image_tile_create(OPJ_UINT32 numcmpts,
@@ -230,6 +260,10 @@ opj_image_t* OPJ_CALLCONV opj_image_tile_create(OPJ_UINT32 numcmpts,
     OPJ_UINT32 compno;
     opj_image_t *image = 00;
 
+    if (numcmpts > 0 && !cmptparms) {
+        return 00;
+    }
+
     image = (opj_image_t*) opj_calloc(1, sizeof(opj_image_t));
     if (image) {
 
@@ -237,11 +271,13 @@ opj_image_t* OPJ_CALLCONV opj_image_tile_create(OPJ_UINT32 numcmpts,
         image->numcomps = numcmpts;
 
         /* allocate memory for the per-component information */
-        image->comps = (opj_image_comp_t*)opj_calloc(image->numcomps,
-                       sizeof(opj_image_comp_t));
-        if (!image->comps) {
-            opj_image_destroy(image);
-            return 00;
+        if (image->numcomps > 0) {
+            image->comps = (opj_image_comp_t*)opj_calloc(image->numcomps,
+                           sizeof(opj_image_comp_t));
+            if (!image->comps) {
+                opj_image_destroy(image);
+                return 00;
+            }
         }
 
         /* create the individual image components */
